@@ -82,6 +82,26 @@ def slot(sock):
     return item, legacy.read_exact(sock, 3) if item >= 0 else b""
 
 
+def beta_metadata(sock):
+    """Read Beta 1.7 watcher entries without treating metadata as new packets."""
+    entries = []
+    seen = set()
+    while True:
+        header = legacy.read_exact(sock, 1)[0]
+        if header == 0x7f:
+            return entries
+        kind, index = header >> 5, header & 31
+        legacy.require(kind <= 6 and index not in seen, "Invalid Beta entity metadata header")
+        seen.add(index)
+        if kind in (0, 1, 2, 3, 6):
+            value = legacy.read_exact(sock, (1, 2, 4, 4, 0, 0, 12)[kind])
+        elif kind == 4:
+            value = text(sock, True)
+        else:
+            value = slot(sock)
+        entries.append((kind, index, value))
+
+
 def packet(sock, beta):
     packet_id = legacy.read_exact(sock, 1)[0]
     if not beta and ((ACTIVE_ALPHA_PROTOCOL in (13, 14) and packet_id == 4) or
@@ -133,7 +153,11 @@ def packet(sock, beta):
         return packet_id, (window, [slot(sock) for _ in range(count)])
     if packet_id == 0x65 and beta:
         return packet_id, legacy.read_exact(sock, 1)
-    if beta and packet_id in (0x15, 0x17, 0x18):
+    if beta and packet_id == 0x18:
+        return packet_id, (legacy.read_exact(sock, 19), beta_metadata(sock))
+    if beta and packet_id == 0x28:
+        return packet_id, (legacy.read_exact(sock, 4), beta_metadata(sock))
+    if beta and packet_id in (0x15, 0x17):
         raise AssertionError(f"Unsupported Beta entity packet {packet_id:#x} in this scripted test")
     if packet_id in FIXED_LENGTHS:
         return packet_id, legacy.read_exact(sock, FIXED_LENGTHS[packet_id])

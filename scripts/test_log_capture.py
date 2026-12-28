@@ -2,10 +2,13 @@
 """Regression tests for bounded stress-test log capture."""
 
 from concurrent.futures import ThreadPoolExecutor
+import socket
 import unittest
 from unittest.mock import patch
+import zlib
 
-from legacy_play_smoke import CaptureLog, open_stress_world
+from legacy_login_smoke import read_frame, varint
+from legacy_play_smoke import CaptureLog, check_native_112_compression, open_stress_world
 
 
 class CaptureLogTest(unittest.TestCase):
@@ -60,6 +63,27 @@ class CaptureLogTest(unittest.TestCase):
             with self.assertRaisesRegex(TimeoutError, "original timeout"):
                 open_stress_world(None, 0, on_error=fail_diagnostics)
         self.assertTrue(client.closed)
+
+    def test_native_112_login_compression(self):
+        for compressed in (False, True):
+            with self.subTest(compressed=compressed):
+                client, server = socket.socketpair()
+                client.settimeout(2)
+                server.settimeout(2)
+
+                def mock():
+                    with server:
+                        self.assertTrue(read_frame(server).startswith(b"\x00" + varint(340)))
+                        self.assertTrue(read_frame(server).startswith(b"\x00"))
+                        packet = b"\x03" + varint(256)
+                        data = b"\x02" + (b"a" * 300 if compressed else b"ok")
+                        login = (varint(len(data)) + zlib.compress(data)) if compressed else (b"\x00" + data)
+                        server.sendall(varint(len(packet)) + packet + varint(len(login)) + login)
+
+                with ThreadPoolExecutor(max_workers=1) as pool, patch("legacy_play_smoke.connect_when_ready", return_value=client):
+                    future = pool.submit(mock)
+                    check_native_112_compression(None, 12345)
+                    future.result()
 
     def test_invalid_capacity(self):
         with self.assertRaises(ValueError):

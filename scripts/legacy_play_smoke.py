@@ -23,7 +23,7 @@ import time
 import traceback
 import zlib
 
-from legacy_login_smoke import ANSI, alpha_string, beta_string, connect_when_ready, handshake, legacy_message, login, next_packet_id, read_exact, require
+from legacy_login_smoke import ANSI, alpha_string, beta_string, buffer_varint, connect_when_ready, handshake, legacy_message, login, next_packet_id, read_exact, read_frame, require, varint
 from log_capture import CaptureLog
 
 
@@ -142,6 +142,38 @@ def check_play(process, proxy_port, beta, alpha_protocol=6, beta_protocol=14):
         require(legacy_message(client, beta) == (3, "high-ok"), "Out-of-height block update was not filtered")
         label = f"Beta-format protocol {beta_protocol} (synthetic)" if beta else f"Alpha protocol {alpha_protocol}"
         print(f"{label} join, movement, chat, sneak, dig and world passed")
+
+
+def check_native_112_compression(process, proxy_port):
+    """An ordinary 1.12.2 client must retain ViaProxy's compression setting."""
+    def text(value):
+        encoded = value.encode("utf-8")
+        return varint(len(encoded)) + encoded
+
+    def frame(payload):
+        return varint(len(payload)) + payload
+
+    with connect_when_ready(proxy_port, process) as client:
+        handshake_packet = b"\x00" + varint(340) + text("127.0.0.1") + struct.pack(">H", proxy_port) + b"\x02"
+        client.sendall(frame(handshake_packet) + frame(b"\x00" + text("ModernSmoke")))
+        packet = read_frame(client)
+        packet_id, offset = buffer_varint(packet)
+        threshold, offset = buffer_varint(packet, offset)
+        require(packet_id == 3 and threshold == 256 and offset == len(packet),
+                f"Native 1.12.2 frontend did not negotiate its configured compression: {packet!r}")
+        payload = read_frame(client)
+        uncompressed_length, offset = buffer_varint(payload)
+        if uncompressed_length:
+            require(uncompressed_length <= 1024 * 1024, "Oversized native 1.12.2 login packet")
+            decompressor = zlib.decompressobj()
+            data = decompressor.decompress(payload[offset:], uncompressed_length + 1)
+            require(decompressor.eof and not decompressor.unused_data and not decompressor.unconsumed_tail
+                    and len(data) == uncompressed_length, "Invalid compressed native 1.12.2 login packet")
+        else:
+            data = payload[offset:]
+        packet_id, _ = buffer_varint(data)
+        require(packet_id == 2, f"Native 1.12.2 login did not succeed: packet {packet_id}")
+    print("Native 1.12.2 frontend compression and login passed")
 
 
 STRESS_NAMES = ("net.raphimc.b2rplugin.session.ViaProxyBetaSession",
@@ -394,6 +426,7 @@ def main():
             check_play(via, proxy_port, False, 6)
             check_play(via, proxy_port, True, beta_protocol=13)
             check_play(via, proxy_port, True)
+            check_native_112_compression(via, proxy_port)
             if args.world_stress:
                 world_stress(via, proxy_port, args.world_stress, args.jcmd, via_lines)
             if args.soak_seconds:

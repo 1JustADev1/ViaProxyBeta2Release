@@ -24,10 +24,12 @@ import net.lenni0451.classtransform.utils.loader.InjectionClassLoader;
 import net.lenni0451.lambdaevents.EventHandler;
 import net.lenni0451.reflect.stream.RStream;
 import net.raphimc.b2rplugin.alpha.Alpha126SessionBridge;
+import net.raphimc.b2rplugin.session.EmbeddedFrontendCompression;
 import net.raphimc.viaproxy.ViaProxy;
 import net.raphimc.viaproxy.plugins.PluginManager;
 import net.raphimc.viaproxy.plugins.ViaProxyPlugin;
 import net.raphimc.viaproxy.plugins.events.Client2ProxyChannelInitializeEvent;
+import net.raphimc.viaproxy.plugins.events.ConnectEvent;
 import net.raphimc.viaproxy.plugins.events.ShouldVerifyOnlineModeEvent;
 import net.raphimc.viaproxy.plugins.events.types.ITyped;
 import net.raphimc.viaproxy.util.logging.Logger;
@@ -129,6 +131,11 @@ public class Beta2ReleasePlugin extends ViaProxyPlugin {
                 Alpha126SessionBridge.install(channel.pipeline(), this.b2rStrictVersionCheck, this.b2rOnlineMode);
             }
         ));
+    }
+
+    @EventHandler
+    private void onConnect(final ConnectEvent event) {
+        EmbeddedFrontendCompression.install(event.getProxyConnection());
     }
 
     @EventHandler

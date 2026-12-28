@@ -339,22 +339,35 @@ python3 scripts/legacy_play_smoke.py --viaproxy /path/to/ViaProxy.jar \
 ```
 
 A startup ordering guard installs the backend bridge only after its packet
-pipeline is initialized. Concurrent runs have still observed occasional login
-timeouts after this change, so the underlying issue is not yet resolved. The
-previous five-minute synthetic soak passed 4,326 sessions with six concurrent
-clients; it used an earlier fixture and did not cover all Alpha layouts in the
-concurrent loop. Later runs rotate through every supported Alpha layout and
-can expose additional failures. A later three-minute run with additional
-packet-trace instrumentation completed 2,466 sessions, with the selected
-classes returning to baseline after each drained sample. Instrumentation can
-change timing, and an uninstrumented run still timed out. A subsequent
-instrumented failure showed an open backend with auto-read disabled after both
-proxy connection states had reached PLAY; this narrows the investigation but
-does not establish the cause. An attempted change to write-acknowledgement
-ordering broke compression during login and was reverted. A later uninstrumented
-soak with lifecycle cleanup also timed out on a Beta 1.7.3-format (protocol 14)
-synthetic client, so the observed problem is not limited to Alpha. None of these
-results proves an absence of leaks or that the timeout is fixed.
+pipeline is initialized. It did not eliminate occasional login timeouts: a
+later instrumented ViaProxy 3.5.1 run captured two threads interleaving a
+compression pause and a login pause. One thread read the backend's disabled
+auto-read state while the other restored the previous state; both restores
+then completed with an empty stack but auto-read still disabled. A test-only
+forced interleaving reproduced the timeout before the workaround and passed
+with it. The instrumented ViaProxy is not part of the plugin or release ZIP.
+
+The workaround avoids negotiating frontend compression **only for this plugin's
+in-process 1.12.2 bridge**. There is no network hop on that leg; backend
+compression is still handled by ViaProxy. Normal 1.12.2 frontend connections
+retain their configured compression, and custom compression handlers are not
+replaced. This is a scoped workaround, not a general fix for ViaProxy's shared
+`ChannelUtil` implementation; other clients or other causes could still see
+a timeout. Compatibility with other ViaProxy versions or plugins is not
+established.
+
+With the workaround, an uninstrumented Java 25 fixture run completed 3,894
+mixed Alpha/Beta sessions in 302.6 seconds with six concurrent clients. The
+five selected session/world classes were zero at baseline and after each
+drained sample. Live-heap totals changed from 226,583,440 to 226,729,048
+bytes, RSS from 539,948 to 629,072 KiB, and native committed memory from
+571,117 to 583,869 KiB. A second uninstrumented run on Java 21 completed
+4,008 sessions in 303.2 seconds; the selected classes were also zero at each
+drained sample. Its live heap changed from 225,905,944 to 226,075,904 bytes,
+RSS from 520,816 to 617,612 KiB, and native committed memory from 560,434 to
+582,962 KiB. These are individual measurements, not proof that all heap or
+native memory leaks are absent. A separate instrumented run completed 4,026
+sessions; instrumentation can alter timing.
 
 A source review found a separate shutdown-lifecycle issue in the substituted
 upstream Beta2Release: its `Server` creates a scheduled tick executor without
@@ -366,11 +379,14 @@ stopping when disable was called. This does not establish that all resources or
 classloaders can be unloaded, and complete hot reload remains unverified and
 is not recommended. Restart the whole ViaProxy process instead.
 
-These scripts passed against ViaProxy 3.5.1 and a **temporary, locally assembled
-fixture plugin**, not the configured release build. That fixture uses the
-source-built and substituted dependencies described above and a test-only ASM
-relocation, not the project's Gradle jar-transformer. The mock peer is not a
-real Minecraft server.
+These scripts passed against ViaProxy 3.5.1 and a **locally assembled fixture
+plugin**, not the configured release build. The current fixture reuses the
+previously assembled dependency classes and recompiles plugin sources with
+Eclipse ECJ 3.45 targeting Java 21 and a test-only ASM relocation, rather than
+the project's Gradle jar-transformer. All standalone Java test entry points,
+including their Beta 1.7.3 variant, and Checkstyle 14.4.0 passed against this
+substituted classpath on Java 21; the configured Gradle build itself was not
+rerun. The mock peer is not a real Minecraft server.
 
 ### Optional vanilla-server test
 
@@ -403,7 +419,10 @@ the expected server position; an immediate rerun passed all variants. After
 the feet-Y acknowledgement correction, three subsequent full runs passed. A
 later run during simultaneous stress tests again left Alpha 13 at the original
 server position; an isolated rerun passed all variants. The cause is not
-established, so this movement path remains potentially intermittent. The synthetic
+established, so this movement path remains potentially intermittent. In the
+latest test a Beta Nether mob spawn exposed an unsupported packet in the test
+client itself; after adding bounded metadata parsing and framing tests, an
+isolated rerun passed, including the Nether chunk and block update. The synthetic
 clients send only scripted packets: rendering, complete gameplay, other world
 generation and authentication interoperability were not tested. In particular,
 modern Y below 0 or above 127 is not generally translated into a playable

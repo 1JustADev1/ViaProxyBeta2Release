@@ -262,8 +262,10 @@ the strict test also checks Beta 1.7.3 still connects. The play test uses a loca
 protocol variants (Alpha 13/14 and 1–6, and Beta-format 13/14) it checks login, initial position,
 an immediate movement, chat in both directions, scripted sneak start/stop,
 dig start/finish, an all-air chunk and a
-subsequent stone block update. It also checks Alpha's aborted-dig and
-foreign-entity-action filtering and an above-height block update. ViaProxy
+subsequent stone block update. It checks a modern multi-block update containing
+a door and stone, including the exact outgoing coordinates and IDs, as well as
+single-block updates outside the legacy height range. It also checks Alpha's
+aborted-dig and foreign-entity-action filtering. ViaProxy
 itself may still perform its own update checks; the mock backend and test
 connections are restricted to loopback. Beta-format 13 is a limited synthetic
 probe related to Beta 1.6–1.6.6, not verified compatibility: the test uses the
@@ -284,7 +286,12 @@ A 512-session run (including warmup) had zero live `ViaProxyBetaSession` and
 `Alpha126GameplayBridge` instances in both heap histograms, and no Netty leak,
 closed-channel or illegal-reference-count report. This is limited coverage, not
 a proof of no leaks: it does not measure all class types, native memory,
-long-running loaded worlds or real-client behavior.
+long-running loaded worlds or real-client behavior. The chunk block cache now
+uses an empty loaded-column marker and sparse entries, promoting to a bounded
+short array for dense cached blocks. Integration tests check unloaded/reloaded
+columns, stale-door replacement, 20,000 randomized updates and promotion;
+these structural checks are not a long-term heap benchmark. The upstream
+respawn translator's world/entity cache lifecycle still needs further testing.
 
 These scripts passed against ViaProxy 3.5.1 and a **temporary, locally assembled
 fixture plugin**, not the configured release build. That fixture uses the

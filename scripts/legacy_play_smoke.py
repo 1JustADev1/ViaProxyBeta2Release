@@ -124,9 +124,17 @@ def check_play(process, proxy_port, beta, alpha_protocol=6, beta_protocol=14):
                 and chunk[:32768] == bytes(32768), "Incorrect all-air chunk data")
         require(next_packet_id(client) == 0x35, "Block update was not received")
         require(struct.unpack(">iBiBB", read_exact(client, 11)) == (1, 64, 2, 1, 0), "Incorrect stone block update")
-        if not beta:
-            client.sendall(b"\x03" + string("high please"))
-            require(legacy_message(client, beta) == (3, "high-ok"), "Above-height block update was not filtered")
+        client.sendall(b"\x03" + string("multi please"))
+        require(next_packet_id(client) == 0x34, "Multi-block update was not received")
+        chunk_x, chunk_z, count = struct.unpack(">iiH", read_exact(client, 10))
+        payload = read_exact(client, count * 4)
+        coordinates = struct.unpack(">" + "H" * count, payload[:count * 2])
+        ids = payload[count * 2:count * 3]
+        require((chunk_x, chunk_z, count) == (0, 0, 2) and coordinates == (0x2240, 0x3240) and ids == bytes((64, 1)),
+                f"Incorrect multi-block records: {coordinates} {ids}")
+        require(legacy_message(client, beta) == (3, "multi-ok"), "Multi-block barrier was not received")
+        client.sendall(b"\x03" + string("high please"))
+        require(legacy_message(client, beta) == (3, "high-ok"), "Out-of-height block update was not filtered")
         label = f"Beta-format protocol {beta_protocol} (synthetic)" if beta else f"Alpha protocol {alpha_protocol}"
         print(f"{label} join, movement, chat, sneak, dig and world passed")
 

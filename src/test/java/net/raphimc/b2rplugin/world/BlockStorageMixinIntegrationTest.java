@@ -24,7 +24,11 @@ import net.lenni0451.classtransform.mixinstranslator.MixinsTranslator;
 import net.lenni0451.classtransform.utils.FailStrategy;
 import net.lenni0451.classtransform.utils.tree.BasicClassProvider;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Random;
 
 /** Runs the transformed upstream block cache, including its nested chunk class. */
 public final class BlockStorageMixinIntegrationTest {
@@ -79,7 +83,89 @@ public final class BlockStorageMixinIntegrationTest {
         if (block(get, storage, -1, 127, 2).getBlockId() != 71) {
             throw new AssertionError("Highest supported cache layer was not stored");
         }
-        System.out.println("Block storage mixin integration tests passed");
+        sparseAndDenseStorage(type, storage, set, get, loaded);
+        randomizedUpdates(type, set, get, loaded);
+        System.out.println("Block storage mixin integration and memory-layout tests passed");
+    }
+
+    private static void sparseAndDenseStorage(final Class<?> type, final Object storage, final Method set, final Method get, final Method loaded) throws Exception {
+        final Field chunksField = type.getDeclaredField("blockStorage");
+        chunksField.setAccessible(true);
+        final Map<?, ?> chunks = (Map<?, ?>) chunksField.get(storage);
+        final Field sparse = AdaptiveBlockChunk.class.getDeclaredField("sparse");
+        final Field dense = AdaptiveBlockChunk.class.getDeclaredField("dense");
+        sparse.setAccessible(true);
+        dense.setAccessible(true);
+        for (int chunk = 100; chunk < 612; chunk++) {
+            set.invoke(storage, chunk * 16, 0, 0, 1, 0);
+            if (!Boolean.TRUE.equals(loaded.invoke(storage, chunk, 0))) {
+                throw new AssertionError("Uncached empty column was not marked loaded");
+            }
+            final Object value = chunks.get((long) chunk);
+            if (!(value instanceof AdaptiveBlockChunk) || sparse.get(value) != null || dense.get(value) != null) {
+                throw new AssertionError("Empty column allocated block arrays");
+            }
+        }
+        final int baseX = 32;
+        for (int i = 0; i < 1024; i++) {
+            set.invoke(storage, baseX + (i & 15), i >> 8, i >> 4 & 15, 64, i & 15);
+        }
+        final Object promoted = chunks.get(2L);
+        if (!(dense.get(promoted) instanceof short[]) || sparse.get(promoted) != null) {
+            throw new AssertionError("Dense cached blocks did not use bounded storage");
+        }
+        for (int i = 0; i < 1024; i++) {
+            final Block block = block(get, storage, baseX + (i & 15), i >> 8, i >> 4 & 15);
+            if (block.getBlockId() != 64 || block.getBlockData() != (i & 15)) {
+                throw new AssertionError("Promotion lost cached block or metadata: " + i);
+            }
+        }
+        set.invoke(storage, baseX, 0, 0, 1, 0);
+        if (block(get, storage, baseX, 0, 0).getBlockId() != 0) {
+            throw new AssertionError("Dense stale block was not cleared");
+        }
+        type.getMethod("removeChunk", int.class, int.class).invoke(storage, 2, 0);
+        if (Boolean.TRUE.equals(loaded.invoke(storage, 2, 0))) {
+            throw new AssertionError("Unloaded dense column remained registered");
+        }
+        set.invoke(storage, baseX, 0, 0, 0, 0);
+        final Object fresh = chunks.get(2L);
+        if (fresh == promoted || dense.get(fresh) != null || sparse.get(fresh) != null) {
+            throw new AssertionError("Reloaded empty column retained old storage");
+        }
+    }
+
+    private static void randomizedUpdates(final Class<?> type, final Method set, final Method get, final Method loaded) throws Exception {
+        final Object storage = type.getConstructor().newInstance();
+        final Map<String, Integer> expected = new HashMap<>();
+        final Random random = new Random(0xB2A1);
+        final int[] ids = {0, 1, 64, 71, 96, 167};
+        for (int i = 0; i < 20000; i++) {
+            final int x = random.nextInt(64) - 32;
+            final int z = random.nextInt(64) - 32;
+            final int y = random.nextInt(130) - 1;
+            final int id = ids[random.nextInt(ids.length)];
+            final int data = random.nextInt(32);
+            set.invoke(storage, x, y, z, id, data);
+            if (y < 0 || y >= 128) {
+                continue;
+            }
+            final String key = x + ":" + y + ":" + z;
+            final int packed = BlockCachePolicy.isCacheable(id) ? id << 4 | data & 15 : 0;
+            expected.put(key, packed);
+            final Block actual = block(get, storage, x, y, z);
+            if (actual.getBlockId() != packed >>> 4 || actual.getBlockData() != (packed & 15)
+                    || !Boolean.TRUE.equals(loaded.invoke(storage, x >> 4, z >> 4))) {
+                throw new AssertionError("Randomized cache mismatch at " + key);
+            }
+        }
+        for (final Map.Entry<String, Integer> entry : expected.entrySet()) {
+            final String[] parts = entry.getKey().split(":");
+            final Block actual = block(get, storage, Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2]));
+            if (actual.getBlockId() != entry.getValue() >>> 4 || actual.getBlockData() != (entry.getValue() & 15)) {
+                throw new AssertionError("Randomized retained state mismatch at " + entry.getKey());
+            }
+        }
     }
 
     private static Block block(final Method get, final Object storage, final int x, final int y, final int z) throws Exception {

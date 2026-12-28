@@ -19,34 +19,66 @@ package net.raphimc.b2rplugin.mixins;
 
 import com.github.dirtpowered.betatorelease.data.chunk.Block;
 import com.github.dirtpowered.betatorelease.data.chunk.BlockStorage;
+import net.raphimc.b2rplugin.world.AdaptiveBlockChunk;
 import net.raphimc.b2rplugin.world.BlockCachePolicy;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import org.spongepowered.asm.mixin.Overwrite;
+import org.spongepowered.asm.mixin.Shadow;
 
-/** Keeps the 128-block cache bounded and clears stale door data. */
+import java.util.Map;
+
+/** Retains loaded-chunk semantics without allocating dense arrays for every column. */
 @Mixin(BlockStorage.class)
 public abstract class MixinBlockStorage {
 
-    @Inject(method = "setBlockAt(IIIII)V", at = @At("HEAD"), cancellable = true)
-    private void guardWrite(final int x, final int y, final int z, final int blockId, final int data, final CallbackInfo ci) {
-        if (y < 0 || y >= 128) {
-            ci.cancel();
-        } else if (blockId != 0 && !BlockCachePolicy.isCacheable(blockId)) {
-            // Beta2Release only caches special blocks. A non-cached replacement
-            // must clear an earlier door instead of leaving stale state behind.
-            ((BlockStorage) (Object) this).setBlockAt(x, y, z, 0, 0);
-            ci.cancel();
-        }
+    // The upstream field is a Map at runtime; all methods that access its
+    // private ChunkPart values are replaced together below.
+    @Shadow
+    @Final
+    private Map<Long, AdaptiveBlockChunk> blockStorage;
+
+    private static long chunkKey(final int chunkX, final int chunkZ) {
+        return ((long) chunkX & 0xFFFFFFFFL) | (((long) chunkZ & 0xFFFFFFFFL) << 32);
     }
 
-    @Inject(method = "getBlockAt(III)Lcom/github/dirtpowered/betatorelease/data/chunk/Block;", at = @At("HEAD"), cancellable = true)
-    private void guardRead(final int x, final int y, final int z, final CallbackInfoReturnable<Block> cir) {
+    private static int blockIndex(final int x, final int y, final int z) {
+        return (y * 16 + (z & 15)) * 16 + (x & 15);
+    }
+
+    @Overwrite
+    public boolean isChunkLoaded(final int chunkX, final int chunkZ) {
+        return this.blockStorage.containsKey(chunkKey(chunkX, chunkZ));
+    }
+
+    @Overwrite
+    public void removeChunk(final int chunkX, final int chunkZ) {
+        this.blockStorage.remove(chunkKey(chunkX, chunkZ));
+    }
+
+    @Overwrite
+    public Block getBlockAt(final int x, final int y, final int z) {
         if (y < 0 || y >= 128) {
-            cir.setReturnValue(new Block(x, y, z, 0, 0));
+            return new Block(x, y, z, 0, 0);
         }
+        final AdaptiveBlockChunk chunk = this.blockStorage.get(chunkKey(x >> 4, z >> 4));
+        if (chunk == null) {
+            return new Block(x, y, z, 0, 0);
+        }
+        final int packed = chunk.get(blockIndex(x, y, z));
+        return new Block(x & 15, y, z & 15, packed >>> 4, packed & 15);
+    }
+
+    @Overwrite
+    public void setBlockAt(final int x, final int y, final int z, final int blockId, final int data) {
+        if (y < 0 || y >= 128) {
+            return;
+        }
+        // A loaded all-air column must still be represented, even when no
+        // blocks need caching. Non-cacheable replacements clear stale data.
+        final AdaptiveBlockChunk chunk = this.blockStorage.computeIfAbsent(chunkKey(x >> 4, z >> 4), key -> new AdaptiveBlockChunk());
+        final int packed = BlockCachePolicy.isCacheable(blockId) ? blockId << 4 | data & 15 : 0;
+        chunk.set(blockIndex(x, y, z), packed);
     }
 
 }

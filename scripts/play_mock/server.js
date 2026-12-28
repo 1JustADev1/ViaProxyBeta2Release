@@ -80,8 +80,21 @@ server.on('playerJoin', client => {
       })
       client.write('block_change', { location: { x: 1, y: 64, z: 2 }, type: data.blocksByName.stone.defaultState })
       console.log('WORLD_SENT', client.username)
+    } else if (message.message === 'multi please') {
+      // Two 1.20.4 block states in section y=4. The first is a door, which
+      // exposed a phantom air entry in the upstream Beta translator.
+      client.write('multi_block_change', {
+        chunkCoordinates: { x: 0, y: 4, z: 0 },
+        records: [
+          (data.blocksByName.oak_door.defaultState << 12) | (2 << 8) | (2 << 4),
+          (data.blocksByName.stone.defaultState << 12) | (3 << 8) | (2 << 4)
+        ]
+      })
+      client.write('system_chat', { content: nbt.comp({ text: nbt.string('multi-ok') }), isActionBar: false })
     } else if (message.message === 'high please') {
-      client.write('block_change', { location: { x: 1, y: 200, z: 2 }, type: data.blocksByName.oak_door.defaultState })
+      for (const y of [-1, 128, 200, 256]) {
+        client.write('block_change', { location: { x: 1, y, z: 2 }, type: data.blocksByName.oak_door.defaultState })
+      }
       client.write('system_chat', { content: nbt.comp({ text: nbt.string('high-ok') }), isActionBar: false })
     }
   })

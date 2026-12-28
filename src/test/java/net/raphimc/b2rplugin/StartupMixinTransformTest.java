@@ -45,6 +45,8 @@ public final class StartupMixinTransformTest {
             {"MixinModernClient", "com.github.dirtpowered.betatorelease.proxy.ModernClient"},
             {"MixinServer", "com.github.dirtpowered.betatorelease.Server"},
             {"MixinServerChunkDataTranslator", "com.github.dirtpowered.betatorelease.proxy.translator.clientbound.ServerChunkDataTranslator"},
+            {"MixinServerBlockChangeTranslator", "com.github.dirtpowered.betatorelease.proxy.translator.clientbound.ServerBlockChangeTranslator"},
+            {"MixinServerMultiBlockChangeTranslator", "com.github.dirtpowered.betatorelease.proxy.translator.clientbound.ServerMultiBlockChangeTranslator"},
             {"MixinServerPlayerPositionRotationTranslator", "com.github.dirtpowered.betatorelease.proxy.translator.clientbound.ServerPlayerPositionRotationTranslator"},
             {"MixinServerChatTranslator", "com.github.dirtpowered.betatorelease.proxy.translator.clientbound.ServerChatTranslator"},
             {"MixinServerTitleTranslator", "com.github.dirtpowered.betatorelease.proxy.translator.clientbound.ServerTitleTranslator"}

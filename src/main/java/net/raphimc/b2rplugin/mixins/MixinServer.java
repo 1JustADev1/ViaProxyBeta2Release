@@ -21,9 +21,11 @@ import com.github.dirtpowered.betatorelease.Server;
 import com.github.dirtpowered.betatorelease.network.codec.PacketDecoder;
 import com.github.dirtpowered.betatorelease.network.codec.PacketEncoder;
 import com.github.dirtpowered.betatorelease.network.registry.SessionRegistry;
+import com.github.dirtpowered.betatorelease.network.session.BetaPlayer;
 import com.github.dirtpowered.betatorelease.proxy.translator.registry.BetaToModernRegistry;
 import io.netty.channel.EventLoopGroup;
 import io.netty.util.concurrent.Future;
+import net.lenni0451.classtransform.annotations.CShadow;
 import net.raphimc.b2rplugin.ServerPipelineHooker;
 import net.raphimc.b2rplugin.session.ViaProxyBetaSession;
 import org.spongepowered.asm.mixin.Final;
@@ -32,6 +34,9 @@ import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
+
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 @Mixin(Server.class)
 public abstract class MixinServer {
@@ -44,8 +49,14 @@ public abstract class MixinServer {
     @Final
     private BetaToModernRegistry betaToModernRegistry;
 
+    @CShadow(makeMutable = true)
+    private List<BetaPlayer> onlinePlayers;
+
     @Overwrite
     private void bind(final String address, final int port) {
+        // Publish the concurrent list before prepare exposes this Server to
+        // incoming channels, not after the constructor has already bound it.
+        this.onlinePlayers = new CopyOnWriteArrayList<>(this.onlinePlayers);
         ServerPipelineHooker.prepare(channel -> {
             channel.pipeline().addFirst("b2r-decoder", new PacketDecoder());
             channel.pipeline().addAfter("b2r-decoder", "b2r-encoder", new PacketEncoder());

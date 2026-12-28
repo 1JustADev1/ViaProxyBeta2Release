@@ -44,6 +44,7 @@ public final class Alpha126WorldCodecTest {
         chunkTest(4, 4, 2, 38);
         chunkTest(1, 2, 1, 1337);
         chunkAlignment();
+        unchangedChunkCompression();
         exhaustiveConsistency();
         badPackets();
         System.out.println("Alpha 1.2.6 world codec tests passed");
@@ -367,6 +368,41 @@ public final class Alpha126WorldCodecTest {
         packet.release();
     }
 
+    private static void unchangedChunkCompression() throws DataFormatException {
+        final byte[] data = new byte[16 * 128 * 16 * 5 / 2];
+        Arrays.fill(data, 0, 16 * 128 * 16, (byte) 1);
+        final byte[] original = compress(data, Deflater.NO_COMPRESSION);
+        if (Arrays.equals(original, compress(data))) {
+            throw new AssertionError("Compression fixture does not distinguish passthrough from recompression");
+        }
+        for (int protocol = 1; protocol <= 6; protocol++) {
+            final ByteBuf input = chunk(16, 128, 16, original);
+            final ByteBuf output = Alpha126WorldCodec.toAlpha(input, protocol);
+            output.skipBytes(14);
+            final byte[] compressed = new byte[output.readInt()];
+            output.readBytes(compressed);
+            if (!Arrays.equals(original, compressed) || output.isReadable()) {
+                throw new AssertionError("Unchanged chunk was needlessly recompressed for protocol " + protocol);
+            }
+            output.release();
+            input.release();
+        }
+        // Alpha 1.1 (protocol 2) must replace a Halloween-only block even
+        // when all other blocks can reuse their original representation.
+        data[123] = 86;
+        final ByteBuf input = chunk(16, 128, 16, compress(data, Deflater.NO_COMPRESSION));
+        final ByteBuf output = Alpha126WorldCodec.toAlpha(input, 2);
+        output.skipBytes(14);
+        final byte[] compressed = new byte[output.readInt()];
+        output.readBytes(compressed);
+        final byte[] decoded = inflate(compressed, data.length);
+        if (decoded[123] != 1 || output.isReadable()) {
+            throw new AssertionError("Changed pre-Halloween block was not remapped");
+        }
+        output.release();
+        input.release();
+    }
+
     private static void exhaustiveConsistency() throws DataFormatException {
         // All 256 IDs and 16 metadata values, across all three packet forms.
         final int count = 256 * 16;
@@ -471,7 +507,11 @@ public final class Alpha126WorldCodecTest {
     }
 
     private static byte[] compress(final byte[] data) {
-        final Deflater deflater = new Deflater();
+        return compress(data, Deflater.DEFAULT_COMPRESSION);
+    }
+
+    private static byte[] compress(final byte[] data, final int level) {
+        final Deflater deflater = new Deflater(level);
         try {
             deflater.setInput(data);
             deflater.finish();

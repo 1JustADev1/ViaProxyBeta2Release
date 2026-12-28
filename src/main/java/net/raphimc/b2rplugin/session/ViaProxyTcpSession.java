@@ -47,21 +47,26 @@ public class ViaProxyTcpSession extends TcpSession {
     @Override
     public void connect(final boolean wait) {
         this.embeddedChannel = new EmbeddedChannel();
-        linkChannels(this.embeddedChannel, this.viaProxyClientChannel);
-        this.viaProxyClientChannel.pipeline().addAfter("b2r-user_session", "mcpl-pipeline", new ModernInboundBridge(this.embeddedChannel));
+        synchronized (this.embeddedChannel) {
+            linkChannels(this.embeddedChannel, this.viaProxyClientChannel);
 
-        this.getPacketProtocol().newClientSession(this.client, this);
-        final ChannelPipeline pipeline = this.embeddedChannel.pipeline();
-        this.refreshReadTimeoutHandler(this.embeddedChannel);
-        this.refreshWriteTimeoutHandler(this.embeddedChannel);
-        pipeline.addLast("encryption", new TcpPacketEncryptor(this));
-        pipeline.addLast("sizer", new TcpPacketSizer(this));
-        pipeline.addLast("codec", new TcpPacketCodec(this));
-        pipeline.addLast("manager", this);
-        try {
-            this.channelActive(pipeline.firstContext());
-        } catch (final Exception e) {
-            throw new RuntimeException(e);
+            this.getPacketProtocol().newClientSession(this.client, this);
+            final ChannelPipeline pipeline = this.embeddedChannel.pipeline();
+            this.refreshReadTimeoutHandler(this.embeddedChannel);
+            this.refreshWriteTimeoutHandler(this.embeddedChannel);
+            pipeline.addLast("encryption", new TcpPacketEncryptor(this));
+            pipeline.addLast("sizer", new TcpPacketSizer(this));
+            pipeline.addLast("codec", new TcpPacketCodec(this));
+            pipeline.addLast("manager", this);
+            // Do not expose an empty embedded pipeline to fast backend writes. A
+            // packet arriving during setup would otherwise be queued as raw bytes
+            // instead of being decoded and could silently lose the login response.
+            this.viaProxyClientChannel.pipeline().addAfter("b2r-user_session", "mcpl-pipeline", new ModernInboundBridge(this.embeddedChannel));
+            try {
+                this.channelActive(pipeline.firstContext());
+            } catch (final Exception e) {
+                throw new RuntimeException(e);
+            }
         }
     }
 
@@ -69,23 +74,33 @@ public class ViaProxyTcpSession extends TcpSession {
     static void linkChannels(final EmbeddedChannel target, final Channel client) {
         target.closeFuture().addListener(future -> {
             try {
-                target.finishAndReleaseAll();
+                synchronized (target) {
+                    target.finishAndReleaseAll();
+                }
             } finally {
                 client.close();
             }
         });
-        client.closeFuture().addListener(future -> target.close());
+        client.closeFuture().addListener(future -> {
+            synchronized (target) {
+                target.close();
+            }
+        });
     }
 
     @Override
     public void send(final Packet packet) {
-        super.send(packet);
-        final ByteBuf data = this.embeddedChannel.readOutbound();
-        if (data != null) {
-            try {
-                forwardToClient(this.viaProxyClientChannel, data);
-            } catch (final Throwable e) {
-                this.exceptionCaught(null, e);
+        // EmbeddedChannel and its queues/event loop are not thread-safe. The
+        // packet worker and ViaProxy's Netty event loop can both access it.
+        synchronized (this.embeddedChannel) {
+            super.send(packet);
+            ByteBuf data;
+            while ((data = this.embeddedChannel.readOutbound()) != null) {
+                try {
+                    forwardToClient(this.viaProxyClientChannel, data);
+                } catch (final Throwable e) {
+                    this.exceptionCaught(null, e);
+                }
             }
         }
     }
@@ -111,12 +126,14 @@ public class ViaProxyTcpSession extends TcpSession {
 
         @Override
         public void write(final ChannelHandlerContext ctx, final Object msg, final ChannelPromise promise) {
-            if (!this.target.isOpen()) {
-                ReferenceCountUtil.release(msg);
-                promise.trySuccess();
-                return;
+            synchronized (this.target) {
+                if (!this.target.isOpen()) {
+                    ReferenceCountUtil.release(msg);
+                    promise.trySuccess();
+                    return;
+                }
+                this.target.writeOneInbound(msg, promise);
             }
-            this.target.writeOneInbound(msg, promise);
         }
 
     }

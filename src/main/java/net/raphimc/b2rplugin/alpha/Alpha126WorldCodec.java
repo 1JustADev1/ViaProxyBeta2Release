@@ -166,14 +166,17 @@ public final class Alpha126WorldCodec {
         final byte[] compressed = new byte[compressedLength];
         input.readBytes(compressed);
         final byte[] data = decompress(compressed, blocks * 5 / 2);
-        rewriteChunkSegments(data, x, z, sizeX, sizeY, sizeZ, protocol);
-        final byte[] encoded = compress(data);
+        final boolean changed = rewriteChunkSegments(data, x, z, sizeX, sizeY, sizeZ, protocol);
+        // Most air/stone terrain is already valid for Alpha. The original
+        // zlib stream was fully validated above, so avoid recompressing it.
+        final byte[] encoded = changed ? compress(data) : compressed;
         output.writeInt(encoded.length);
         output.writeBytes(encoded);
     }
 
     /** Rewrite each chunk's block and metadata arrays; leave both light arrays unchanged. */
-    private static void rewriteChunkSegments(final byte[] data, final int x, final int z, final int sizeX, final int sizeY, final int sizeZ, final int protocol) {
+    private static boolean rewriteChunkSegments(final byte[] data, final int x, final int z, final int sizeX, final int sizeY, final int sizeZ, final int protocol) {
+        boolean changed = false;
         int offset = 0;
         int remainingX = sizeX;
         int widthX = Math.min(remainingX, 16 - (x & 15));
@@ -186,7 +189,9 @@ public final class Alpha126WorldCodec {
                     final int metadataIndex = offset + blocks + i / 2;
                     final int shift = (i & 1) * 4;
                     final int oldData = data[metadataIndex] >>> shift & 15;
-                    final int mapped = Alpha126BlockMapping.mapForProtocol(data[offset + i] & 255, oldData, protocol);
+                    final int blockId = data[offset + i] & 255;
+                    final int mapped = Alpha126BlockMapping.mapForProtocol(blockId, oldData, protocol);
+                    changed |= mapped != (blockId << 4 | oldData);
                     data[offset + i] = (byte) (mapped >>> 4);
                     data[metadataIndex] = (byte) ((data[metadataIndex] & ~(15 << shift)) | ((mapped & 15) << shift));
                 }
@@ -197,6 +202,7 @@ public final class Alpha126WorldCodec {
             remainingX -= widthX;
             widthX = Math.min(remainingX, 16);
         }
+        return changed;
     }
 
     private static byte[] decompress(final byte[] compressed, final int expected) {

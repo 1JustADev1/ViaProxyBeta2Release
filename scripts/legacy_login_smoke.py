@@ -126,16 +126,16 @@ def connect_when_ready(port, process):
     raise AssertionError("ViaProxy did not bind its loopback port")
 
 
-def handshake(sock, beta):
+def handshake(sock, beta, name=None):
     string = beta_string if beta else alpha_string
-    send_fragmented(sock, b"\x02" + string(NAME))
+    send_fragmented(sock, b"\x02" + string(NAME if name is None else name))
     require(legacy_message(sock, beta) == (2, "-"), "Unexpected offline handshake response")
 
 
-def login(sock, beta, version, extra=b""):
+def login(sock, beta, version, extra=b"", name=None):
     string = beta_string if beta else alpha_string
     password = b"" if beta else alpha_string("")
-    packet = b"\x01" + struct.pack(">i", version) + string(NAME) + password
+    packet = b"\x01" + struct.pack(">i", version) + string(NAME if name is None else name) + password
     if beta or version not in (1, 2, 13, 14):
         packet += struct.pack(">qB", 0, 0)
     # Keep the final byte and any extra packet in one write to exercise coalescing.

@@ -7,6 +7,8 @@ This exercises selected packets only; it is not a full client or game server.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
 import math
 from pathlib import Path
 import re
@@ -18,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import zlib
 
 from legacy_login_smoke import ANSI, alpha_string, beta_string, connect_when_ready, handshake, legacy_message, login, next_packet_id, read_exact, require
@@ -140,33 +143,46 @@ def check_play(process, proxy_port, beta, alpha_protocol=6, beta_protocol=14):
         print(f"{label} join, movement, chat, sneak, dig and world passed")
 
 
-def world_stress(process, proxy_port, count, jcmd, via_lines):
-    names = ("net.raphimc.b2rplugin.session.ViaProxyBetaSession",
-             "net.raphimc.b2rplugin.session.SessionPlayerCache",
-             "net.raphimc.b2rplugin.world.AdaptiveBlockChunk",
-             "com.github.dirtpowered.betatorelease.data.entity.EntityPlayer")
+STRESS_NAMES = ("net.raphimc.b2rplugin.session.ViaProxyBetaSession",
+                "net.raphimc.b2rplugin.session.SessionPlayerCache",
+                "net.raphimc.b2rplugin.world.AdaptiveBlockChunk",
+                "com.github.dirtpowered.betatorelease.data.entity.EntityPlayer",
+                "net.raphimc.b2rplugin.alpha.Alpha126GameplayBridge")
 
-    def histogram():
-        result = subprocess.run([jcmd, str(process.pid), "GC.class_histogram"], capture_output=True,
-                                text=True, timeout=60, check=True)
-        counts = dict.fromkeys(names, 0)
-        for line in result.stdout.splitlines():
-            match = re.match(r"\s*\d+:\s+(\d+)\s+\d+\s+(\S+)", line)
-            if match and match.group(2).split("/")[0] in counts:
-                counts[match.group(2).split("/")[0]] += int(match.group(1))
-        return counts
 
-    def open_world():
-        client = connect_when_ready(proxy_port, process)
-        handshake(client, True)
-        login(client, True, 14)
+def stress_histogram(process, jcmd):
+    result = subprocess.run([jcmd, str(process.pid), "GC.class_histogram"], capture_output=True,
+                            text=True, timeout=90, check=True)
+    counts = dict.fromkeys(STRESS_NAMES, 0)
+    total_bytes = None
+    for line in result.stdout.splitlines():
+        match = re.match(r"\s*\d+:\s+(\d+)\s+\d+\s+(\S+)", line)
+        if match and match.group(2).split("/")[0] in counts:
+            counts[match.group(2).split("/")[0]] += int(match.group(1))
+        total = re.match(r"\s*Total\s+\d+\s+(\d+)", line)
+        if total:
+            total_bytes = int(total.group(1))
+    require(total_bytes is not None, "Heap histogram has no total")
+    return counts, total_bytes
+
+
+def open_stress_world(process, proxy_port, name="LegacySmoke", beta=True, protocol=14):
+    client = connect_when_ready(proxy_port, process)
+    try:
+        if beta or protocol != 13:
+            handshake(client, beta, name)
+        login(client, beta, protocol, name=name)
         require(next_packet_id(client) == 1, "Stress login missing")
         read_exact(client, 4)
         read_empty_string(client)
-        read_exact(client, 9)
+        if not beta:
+            read_empty_string(client)
+        if beta or protocol not in (1, 2, 13, 14):
+            read_exact(client, 9)
         require(next_packet_id(client) == 0x0D, "Stress position missing")
         read_exact(client, 41)
-        client.sendall(b"\x03" + beta_string("stress world"))
+        string = beta_string if beta else alpha_string
+        client.sendall(b"\x03" + string("stress world"))
         for x in range(16):
             require(next_packet_id(client) == 0x32, "Stress chunk allocation missing")
             require(struct.unpack(">ii?", read_exact(client, 9)) == (x, 0, True), "Wrong stress chunk allocation")
@@ -176,27 +192,116 @@ def world_stress(process, proxy_port, count, jcmd, via_lines):
             require((chunk_x, chunk_z) == (x * 16, 0) and 0 < compressed_length <= 1024 * 1024,
                     "Invalid stress chunk")
             read_exact(client, compressed_length)
-        require(legacy_message(client, True) == (3, "players-ok"), "Stress player list barrier missing")
+        require(legacy_message(client, beta) == (3, "players-ok"), "Stress player list barrier missing")
         return client
+    except BaseException:
+        client.close()
+        raise
 
+
+def world_stress(process, proxy_port, count, jcmd, via_lines):
     time.sleep(2)
-    before = histogram()
-    client = open_world()
-    live = histogram()
-    require(live[names[0]] >= before[names[0]] + 1 and live[names[1]] >= before[names[1]] + 1
-            and live[names[2]] >= before[names[2]] + 16 and live[names[3]] >= before[names[3]] + 64,
-            f"Stress session did not retain the expected live world and tab list: {before}, {live}")
-    client.close()
+    before, _ = stress_histogram(process, jcmd)
+    client = open_stress_world(process, proxy_port)
+    try:
+        live, _ = stress_histogram(process, jcmd)
+        require(live[STRESS_NAMES[0]] >= before[STRESS_NAMES[0]] + 1 and live[STRESS_NAMES[1]] >= before[STRESS_NAMES[1]] + 1
+                and live[STRESS_NAMES[2]] >= before[STRESS_NAMES[2]] + 16 and live[STRESS_NAMES[3]] >= before[STRESS_NAMES[3]] + 64,
+                f"Stress session did not retain the expected live world and tab list: {before}, {live}")
+    finally:
+        client.close()
     for _ in range(count):
-        with open_world():
+        with open_stress_world(process, proxy_port):
             pass
     time.sleep(3)
-    after = histogram()
+    after, _ = stress_histogram(process, jcmd)
     print(f"Loaded-world heap objects after GC: before={before}, live={live}, after={after}")
-    require(all(after[name] <= before[name] + 3 for name in names), "World/session objects grew after disconnect stress")
+    require(all(after[name] <= before[name] + 3 for name in STRESS_NAMES), "World/session objects grew after disconnect stress")
     require(not any("LEAK:" in line or "IllegalReferenceCountException" in line for line in via_lines),
             "Netty leak or invalid reference count reported")
     print(f"Loaded-world disconnect stress passed: {count + 1} sessions with 16 chunks and 64 player-list entries each")
+
+
+def soak_stress(process, proxy_port, seconds, clients, sample_seconds, jcmd, via_lines):
+    # Each batch is fully drained before sampling, making post-GC comparisons
+    # meaningful even though the sessions within a batch overlap in time.
+    def sample(label, sessions, start):
+        time.sleep(2)  # allow channel-close callbacks to complete
+        counts, heap_bytes = stress_histogram(process, jcmd)
+        status = {}
+        for line in Path(f"/proc/{process.pid}/status").read_text().splitlines():
+            if line.startswith(("VmRSS:", "Threads:")):
+                key, value = line.split(":", 1)
+                status[key] = int(value.strip().split()[0])
+        native = subprocess.run([jcmd, str(process.pid), "VM.native_memory", "summary", "scale=KB"],
+                                capture_output=True, text=True, timeout=60, check=True)
+        native_total = re.search(r"Total: reserved=\d+KB, committed=(\d+)KB", native.stdout)
+        require(native_total is not None, "Native memory tracking summary unavailable")
+        snapshot = {"phase": label, "elapsed_s": round(time.monotonic() - start, 1), "sessions": sessions,
+                    "heap_live_bytes": heap_bytes, "rss_kib": status.get("VmRSS"), "threads": status.get("Threads"),
+                    "native_committed_kib": int(native_total.group(1)), "classes": counts}
+        print("SOAK " + json.dumps(snapshot, sort_keys=True), flush=True)
+        return snapshot
+
+    def session(worker, sequence, ready, release):
+        # Rotate through all implemented Alpha protocol numbers as well as
+        # Beta 1.7.3 and the synthetic Beta-format protocol 13 probe.
+        layouts = ((True, 14), (False, 13), (False, 14), (False, 1), (False, 2),
+                   (False, 3), (False, 4), (False, 5), (False, 6), (True, 13))
+        beta, protocol = layouts[(worker + sequence * clients) % len(layouts)]
+        name = f"Soak{worker:02d}{sequence % 100000:05d}"
+        try:
+            with open_stress_world(process, proxy_port, name, beta, protocol):
+                ready.wait(timeout=60)
+                require(release.wait(60), "Soak batch release timed out")
+        except BaseException as error:
+            print(f"SOAK worker {name} protocol {'Beta' if beta else 'Alpha'} {protocol}: {error!r}", file=sys.stderr, flush=True)
+            if not isinstance(error, threading.BrokenBarrierError):
+                traceback.print_exc()
+            ready.abort()
+            raise
+
+    start = time.monotonic()
+    baseline = sample("baseline", 0, start)
+
+    def drained_sample(label, sessions):
+        # Disconnect callbacks can still be queued on a busy Netty event loop.
+        # Retry, but never accept persistent session/cache objects as noise.
+        for attempt in range(3):
+            result = sample(label if attempt == 0 else f"{label}-retry{attempt}", sessions, start)
+            if all(result["classes"][name] <= baseline["classes"][name] for name in STRESS_NAMES):
+                return result
+        raise AssertionError(f"Session/world cache objects remained after drained soak: {result['classes']}")
+
+    sessions = 0
+    next_sample = start + sample_seconds
+    with ThreadPoolExecutor(max_workers=clients) as pool:
+        while time.monotonic() - start < seconds:
+            ready = threading.Barrier(clients + 1)
+            release = threading.Event()
+            futures = [pool.submit(session, worker, sessions // clients, ready, release) for worker in range(clients)]
+            try:
+                ready.wait(timeout=60)
+                if sessions == 0:
+                    live, _ = stress_histogram(process, jcmd)
+                    require(live[STRESS_NAMES[0]] >= baseline["classes"][STRESS_NAMES[0]] + clients
+                            and live[STRESS_NAMES[2]] >= baseline["classes"][STRESS_NAMES[2]] + clients * 16
+                            and live[STRESS_NAMES[3]] >= baseline["classes"][STRESS_NAMES[3]] + clients * 64,
+                            f"Concurrent soak worlds were not all active: {live}")
+                    print("SOAK live=" + json.dumps(live, sort_keys=True), flush=True)
+            finally:
+                release.set()
+            for future in futures:
+                future.result()
+            sessions += clients
+            if time.monotonic() >= next_sample:
+                drained_sample("drained", sessions)
+                next_sample = time.monotonic() + sample_seconds
+    final = drained_sample("final", sessions)
+    require(sessions >= clients, "Soak ended without completing a concurrent batch")
+    require(not any("LEAK:" in line or "IllegalReferenceCountException" in line or "ConcurrentModificationException" in line
+                    for line in via_lines), "Leak, invalid reference count, or concurrent modification in soak logs")
+    print(f"Mixed Alpha/Beta soak passed: {sessions} sessions in {final['elapsed_s']} seconds, {clients} concurrent clients", flush=True)
 
 
 def main():
@@ -206,10 +311,14 @@ def main():
     parser.add_argument("--java", default="java", help="Java 21+ executable")
     parser.add_argument("--node", default="node", help="Node.js 22+ executable")
     parser.add_argument("--world-stress", type=int, default=0, help="Run additional loaded-world disconnect cycles")
-    parser.add_argument("--jcmd", help="JDK jcmd executable, required with --world-stress")
+    parser.add_argument("--soak-seconds", type=int, default=0, help="Run a timed concurrent mixed Alpha/Beta soak")
+    parser.add_argument("--soak-clients", type=int, default=6, help="Simultaneous clients per soak batch (1–16)")
+    parser.add_argument("--soak-sample-seconds", type=int, default=30, help="Minimum interval between drained heap samples")
+    parser.add_argument("--jcmd", help="JDK jcmd executable, required for world-stress and soak tests")
     args = parser.parse_args()
-    if args.world_stress < 0 or (args.world_stress and not args.jcmd):
-        parser.error("--world-stress must be nonnegative and requires --jcmd")
+    if (args.world_stress < 0 or args.soak_seconds < 0 or not 1 <= args.soak_clients <= 16
+            or args.soak_sample_seconds < 5 or (args.world_stress or args.soak_seconds) and not args.jcmd):
+        parser.error("Stress durations/counts must be nonnegative, clients 1–16, sample interval at least 5s, and --jcmd supplied")
     java = shutil.which(args.java)
     node = shutil.which(args.node)
     if java is None or node is None:
@@ -242,7 +351,7 @@ def main():
             with socket.socket() as reservation:
                 reservation.bind(("127.0.0.1", 0))
                 proxy_port = reservation.getsockname()[1]
-            command = [java, "-Djava.awt.headless=true", "-Dio.netty.leakDetection.level=paranoid", "-Db2r.experimentalAlpha=true", "-jar", str(viaproxy),
+            command = [java, "-XX:NativeMemoryTracking=summary", "-Djava.awt.headless=true", "-Dio.netty.leakDetection.level=paranoid", "-Db2r.experimentalAlpha=true", "-jar", str(viaproxy),
                        "cli", "--bind-address", f"127.0.0.1:{proxy_port}", "--backend-address", f"127.0.0.1:{backend_port}",
                        "--backend-version", "1.20.4"]
             via, via_reader = start_capture(command, root, lambda line: "Binding proxy server to " in line,
@@ -260,6 +369,8 @@ def main():
             check_play(via, proxy_port, True)
             if args.world_stress:
                 world_stress(via, proxy_port, args.world_stress, args.jcmd, via_lines)
+            if args.soak_seconds:
+                soak_stress(via, proxy_port, args.soak_seconds, args.soak_clients, args.soak_sample_seconds, args.jcmd, via_lines)
         except Exception:
             print("\nLast ViaProxy log lines:\n" + "\n".join(via_lines[-80:]), file=sys.stderr)
             print("\nMock backend log:\n" + "\n".join(mock_lines[-80:]), file=sys.stderr)

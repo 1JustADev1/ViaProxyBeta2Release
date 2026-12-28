@@ -81,7 +81,9 @@ server's authentication or access controls to use this experiment.
   item spawn reuses a visible entity ID, the old entity is removed and can no
   longer be targeted instead of remaining as a ghost. Spawn and destroy packets
   cannot replace or remove the local player's tracked ID. Chunks and block updates receive
-  the Alpha block fallback mapping. For protocols 2–6, player inventory packets
+  the Alpha block fallback mapping. Unchanged chunks reuse their validated
+  compressed stream rather than being compressed a second time; blocks that
+  need a version-specific fallback still trigger a full rewrite. For protocols 2–6, player inventory packets
   are projected into an Alpha inventory;
   the main group has 37 entries, with the extra Alpha slot kept empty because
   it has no Beta player-inventory counterpart. Unknown items are hidden, and
@@ -315,6 +317,28 @@ and player-entry instance counts returned to zero. A deliberately reverted
 global-cache variant retained 256 player entries and failed this test. These
 are synthetic, sequential sessions and do not prove that all heap or native
 memory leaks are absent.
+
+A timed mixed-protocol soak can also be run with concurrent Alpha and Beta
+sessions. Each batch is disconnected before sampling, so the JSON `SOAK`
+lines compare post-GC object counts, heap histogram totals, process RSS,
+thread count and JVM native-memory committed totals. RSS and native committed
+memory include allocator caches and other JVM components; neither alone proves
+or disproves a leak. This requires Linux `/proc` and a JDK with `jcmd` and
+native memory tracking. For example:
+
+```sh
+python3 scripts/legacy_play_smoke.py --viaproxy /path/to/ViaProxy.jar \
+  --plugin /path/to/plugin.jar --soak-seconds 300 --soak-clients 6 \
+  --soak-sample-seconds 30 --jcmd /path/to/jcmd
+```
+
+A startup ordering guard installs the backend bridge only after its packet
+pipeline is initialized. Concurrent runs have still observed occasional login
+timeouts after this change, so the underlying issue is not yet resolved. The
+previous five-minute synthetic soak passed 4,326 sessions with six concurrent
+clients; it used an earlier fixture and did not cover all Alpha layouts in the
+concurrent loop. Later runs rotate through every supported Alpha layout and
+can expose additional failures. None of these runs prove an absence of leaks.
 
 These scripts passed against ViaProxy 3.5.1 and a **temporary, locally assembled
 fixture plugin**, not the configured release build. That fixture uses the

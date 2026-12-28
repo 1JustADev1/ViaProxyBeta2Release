@@ -85,6 +85,13 @@ public final class BlockStorageMixinIntegrationTest {
         }
         sparseAndDenseStorage(type, storage, set, get, loaded);
         randomizedUpdates(type, set, get, loaded);
+        if (!(storage instanceof ClearableBlockStorage clearable)) {
+            throw new AssertionError("Transformed block storage lacks its cleanup interface");
+        }
+        clearable.b2rClearChunks();
+        if (Boolean.TRUE.equals(loaded.invoke(storage, -1, 0)) || Boolean.TRUE.equals(loaded.invoke(storage, 100, 0))) {
+            throw new AssertionError("Bulk cache cleanup retained loaded chunks");
+        }
         System.out.println("Block storage mixin integration and memory-layout tests passed");
     }
 
@@ -120,9 +127,23 @@ public final class BlockStorageMixinIntegrationTest {
                 throw new AssertionError("Promotion lost cached block or metadata: " + i);
             }
         }
-        set.invoke(storage, baseX, 0, 0, 1, 0);
-        if (block(get, storage, baseX, 0, 0).getBlockId() != 0) {
-            throw new AssertionError("Dense stale block was not cleared");
+        for (int i = 0; i < 768; i++) {
+            set.invoke(storage, baseX + (i & 15), i >> 8, i >> 4 & 15, 1, 0);
+        }
+        if (dense.get(promoted) != null || !(sparse.get(promoted) instanceof Map<?, ?> entries) || entries.size() != 256) {
+            throw new AssertionError("Formerly dense cache did not release its array after clearing blocks");
+        }
+        for (int i = 0; i < 1024; i++) {
+            final Block block = block(get, storage, baseX + (i & 15), i >> 8, i >> 4 & 15);
+            if (block.getBlockId() != (i < 768 ? 0 : 64) || block.getBlockData() != (i < 768 ? 0 : i & 15)) {
+                throw new AssertionError("Cache demotion changed block " + i);
+            }
+        }
+        for (int i = 768; i < 1024; i++) {
+            set.invoke(storage, baseX + (i & 15), i >> 8, i >> 4 & 15, 1, 0);
+        }
+        if (sparse.get(promoted) != null || dense.get(promoted) != null) {
+            throw new AssertionError("Empty loaded cache retained its block storage");
         }
         type.getMethod("removeChunk", int.class, int.class).invoke(storage, 2, 0);
         if (Boolean.TRUE.equals(loaded.invoke(storage, 2, 0))) {

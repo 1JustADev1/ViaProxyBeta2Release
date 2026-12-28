@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import zlib
 
 from legacy_login_smoke import ANSI, alpha_string, beta_string, connect_when_ready, handshake, legacy_message, login, next_packet_id, read_exact, require
@@ -139,13 +140,76 @@ def check_play(process, proxy_port, beta, alpha_protocol=6, beta_protocol=14):
         print(f"{label} join, movement, chat, sneak, dig and world passed")
 
 
+def world_stress(process, proxy_port, count, jcmd, via_lines):
+    names = ("net.raphimc.b2rplugin.session.ViaProxyBetaSession",
+             "net.raphimc.b2rplugin.session.SessionPlayerCache",
+             "net.raphimc.b2rplugin.world.AdaptiveBlockChunk",
+             "com.github.dirtpowered.betatorelease.data.entity.EntityPlayer")
+
+    def histogram():
+        result = subprocess.run([jcmd, str(process.pid), "GC.class_histogram"], capture_output=True,
+                                text=True, timeout=60, check=True)
+        counts = dict.fromkeys(names, 0)
+        for line in result.stdout.splitlines():
+            match = re.match(r"\s*\d+:\s+(\d+)\s+\d+\s+(\S+)", line)
+            if match and match.group(2).split("/")[0] in counts:
+                counts[match.group(2).split("/")[0]] += int(match.group(1))
+        return counts
+
+    def open_world():
+        client = connect_when_ready(proxy_port, process)
+        handshake(client, True)
+        login(client, True, 14)
+        require(next_packet_id(client) == 1, "Stress login missing")
+        read_exact(client, 4)
+        read_empty_string(client)
+        read_exact(client, 9)
+        require(next_packet_id(client) == 0x0D, "Stress position missing")
+        read_exact(client, 41)
+        client.sendall(b"\x03" + beta_string("stress world"))
+        for x in range(16):
+            require(next_packet_id(client) == 0x32, "Stress chunk allocation missing")
+            require(struct.unpack(">ii?", read_exact(client, 9)) == (x, 0, True), "Wrong stress chunk allocation")
+            require(next_packet_id(client) == 0x33, "Stress chunk missing")
+            header = read_exact(client, 17)
+            chunk_x, _, chunk_z, _, _, _, compressed_length = struct.unpack(">ihiBBBi", header)
+            require((chunk_x, chunk_z) == (x * 16, 0) and 0 < compressed_length <= 1024 * 1024,
+                    "Invalid stress chunk")
+            read_exact(client, compressed_length)
+        require(legacy_message(client, True) == (3, "players-ok"), "Stress player list barrier missing")
+        return client
+
+    time.sleep(2)
+    before = histogram()
+    client = open_world()
+    live = histogram()
+    require(live[names[0]] >= before[names[0]] + 1 and live[names[1]] >= before[names[1]] + 1
+            and live[names[2]] >= before[names[2]] + 16 and live[names[3]] >= before[names[3]] + 64,
+            f"Stress session did not retain the expected live world and tab list: {before}, {live}")
+    client.close()
+    for _ in range(count):
+        with open_world():
+            pass
+    time.sleep(3)
+    after = histogram()
+    print(f"Loaded-world heap objects after GC: before={before}, live={live}, after={after}")
+    require(all(after[name] <= before[name] + 3 for name in names), "World/session objects grew after disconnect stress")
+    require(not any("LEAK:" in line or "IllegalReferenceCountException" in line for line in via_lines),
+            "Netty leak or invalid reference count reported")
+    print(f"Loaded-world disconnect stress passed: {count + 1} sessions with 16 chunks and 64 player-list entries each")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--viaproxy", required=True, type=Path, help="Path to ViaProxy JAR")
     parser.add_argument("--plugin", required=True, type=Path, help="Path to packaged plugin JAR")
     parser.add_argument("--java", default="java", help="Java 21+ executable")
     parser.add_argument("--node", default="node", help="Node.js 22+ executable")
+    parser.add_argument("--world-stress", type=int, default=0, help="Run additional loaded-world disconnect cycles")
+    parser.add_argument("--jcmd", help="JDK jcmd executable, required with --world-stress")
     args = parser.parse_args()
+    if args.world_stress < 0 or (args.world_stress and not args.jcmd):
+        parser.error("--world-stress must be nonnegative and requires --jcmd")
     java = shutil.which(args.java)
     node = shutil.which(args.node)
     if java is None or node is None:
@@ -178,7 +242,7 @@ def main():
             with socket.socket() as reservation:
                 reservation.bind(("127.0.0.1", 0))
                 proxy_port = reservation.getsockname()[1]
-            command = [java, "-Djava.awt.headless=true", "-Db2r.experimentalAlpha=true", "-jar", str(viaproxy),
+            command = [java, "-Djava.awt.headless=true", "-Dio.netty.leakDetection.level=paranoid", "-Db2r.experimentalAlpha=true", "-jar", str(viaproxy),
                        "cli", "--bind-address", f"127.0.0.1:{proxy_port}", "--backend-address", f"127.0.0.1:{backend_port}",
                        "--backend-version", "1.20.4"]
             via, via_reader = start_capture(command, root, lambda line: "Binding proxy server to " in line,
@@ -194,6 +258,8 @@ def main():
             check_play(via, proxy_port, False, 6)
             check_play(via, proxy_port, True, beta_protocol=13)
             check_play(via, proxy_port, True)
+            if args.world_stress:
+                world_stress(via, proxy_port, args.world_stress, args.jcmd, via_lines)
         except Exception:
             print("\nLast ViaProxy log lines:\n" + "\n".join(via_lines[-80:]), file=sys.stderr)
             print("\nMock backend log:\n" + "\n".join(mock_lines[-80:]), file=sys.stderr)

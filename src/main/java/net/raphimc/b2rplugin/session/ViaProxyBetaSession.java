@@ -27,10 +27,16 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
+import net.raphimc.b2rplugin.world.ClearableBlockStorage;
 
 public class ViaProxyBetaSession extends Session {
 
     private final Channel channel;
+    private final SessionPlayerCache playerCache = new SessionPlayerCache();
+
+    public SessionPlayerCache playerCache() {
+        return this.playerCache;
+    }
 
     public ViaProxyBetaSession(final Server server, final Channel channel, final SessionRegistry sessionRegistry, final BetaToModernRegistry betaToModernRegistry) {
         super(server, channel, sessionRegistry, betaToModernRegistry);
@@ -59,7 +65,15 @@ public class ViaProxyBetaSession extends Session {
     @Override
     public void channelInactive(final ChannelHandlerContext context) {
         context.fireChannelInactive();
-        super.channelInactive(context);
+        try {
+            super.channelInactive(context);
+        } finally {
+            this.playerCache.getPlayers().clear();
+            this.getEntityCache().getEntities().clear();
+            if (this.getBlockStorage() instanceof ClearableBlockStorage storage) {
+                storage.b2rClearChunks();
+            }
+        }
     }
 
     @Override

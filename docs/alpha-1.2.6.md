@@ -282,16 +282,39 @@ python3 scripts/legacy_login_smoke.py --viaproxy /path/to/ViaProxy.jar \
   --plugin /path/to/plugin.jar --disconnect-stress 500 --jcmd /path/to/jcmd
 ```
 
-A 512-session run (including warmup) had zero live `ViaProxyBetaSession` and
+A 524-session run (including warmup) had zero live `ViaProxyBetaSession` and
 `Alpha126GameplayBridge` instances in both heap histograms, and no Netty leak,
 closed-channel or illegal-reference-count report. This is limited coverage, not
 a proof of no leaks: it does not measure all class types, native memory,
-long-running loaded worlds or real-client behavior. The chunk block cache now
-uses an empty loaded-column marker and sparse entries, promoting to a bounded
-short array for dense cached blocks. Integration tests check unloaded/reloaded
-columns, stale-door replacement, 20,000 randomized updates and promotion;
-these structural checks are not a long-term heap benchmark. The upstream
-respawn translator's world/entity cache lifecycle still needs further testing.
+long-running loaded worlds or real-client behavior. The chunk block cache uses
+an empty loaded-column marker and sparse entries, promoting to a bounded short
+array for dense cached blocks and releasing it again when entries are removed.
+Integration tests check unloaded/reloaded columns, stale-door replacement,
+20,000 randomized updates and promotion/demotion; these structural checks are
+not a long-term heap benchmark.
+
+Player-list entries are scoped to the session that received them and are
+cleared on disconnect. When the dimension visible to Beta changes, cached
+chunks and entities are cleared; the same-dimension respawn keeps the existing
+world, matching the Beta client. The upstream End-to-Nether mapping still makes
+those two dimensions indistinguishable to Beta, so transitions between them
+remain a compatibility limitation. A scripted Beta-format client also passed
+a Nether transition, chunk load and block update on the local vanilla server.
+
+The optional loaded-world stress test creates 16 chunks and 64 player-list
+entries for each connection, deliberately omits player-list removals, then
+checks selected live class counts after GC:
+
+```sh
+python3 scripts/legacy_play_smoke.py --viaproxy /path/to/ViaProxy.jar \
+  --plugin /path/to/plugin.jar --world-stress 128 --jcmd /path/to/jcmd
+```
+
+In one 129-session run, the selected session, player-list cache, chunk cache
+and player-entry instance counts returned to zero. A deliberately reverted
+global-cache variant retained 256 player entries and failed this test. These
+are synthetic, sequential sessions and do not prove that all heap or native
+memory leaks are absent.
 
 These scripts passed against ViaProxy 3.5.1 and a **temporary, locally assembled
 fixture plugin**, not the configured release build. That fixture uses the

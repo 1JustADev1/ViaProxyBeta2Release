@@ -18,7 +18,9 @@ server.on('error', error => {
   process.exitCode = 1
 })
 server.on('listening', () => console.log('LISTEN', server.socketServer.address().port))
+let connectionNumber = 0
 server.on('playerJoin', client => {
+  const connectionId = ++connectionNumber
   client.on('error', error => console.error('CLIENT_ERROR', error.stack))
   client.on('packet', (value, meta) => { if (['position', 'position_look', 'entity_action', 'block_dig', 'chat_message'].includes(meta.name)) console.log('RECEIVED', meta.name, JSON.stringify(value, (_, v) => typeof v === 'bigint' ? String(v) : v)) })
   client.write('login', {
@@ -80,6 +82,23 @@ server.on('playerJoin', client => {
       })
       client.write('block_change', { location: { x: 1, y: 64, z: 2 }, type: data.blocksByName.stone.defaultState })
       console.log('WORLD_SENT', client.username)
+    } else if (message.message === 'stress world') {
+      const section = Buffer.from([0, 0, 0, 0, 0, 0, data.biomesByName.plains.id, 0])
+      const chunkData = Buffer.concat(Array(24).fill(section))
+      for (let x = 0; x < 16; x++) {
+        client.write('map_chunk', {
+          x, z: 0, heightmaps: nbt.comp({}), chunkData,
+          blockEntities: [], skyLightMask: [], blockLightMask: [], emptySkyLightMask: [], emptyBlockLightMask: [],
+          skyLight: [], blockLight: []
+        })
+      }
+      // No REMOVE_PLAYER follows: disconnect must release this entire tab list.
+      const players = Array.from({ length: 64 }, (_, index) => ({
+        uuid: `12345678-1234-4000-8000-${(connectionId * 64 + index).toString(16).padStart(12, '0')}`,
+        player: { name: `Stress${index}`, properties: [] }
+      }))
+      client.write('player_info', { action: { add_player: true }, data: players })
+      client.write('system_chat', { content: nbt.comp({ text: nbt.string('players-ok') }), isActionBar: false })
     } else if (message.message === 'multi please') {
       // Two 1.20.4 block states in section y=4. The first is a door, which
       // exposed a phantom air entry in the upstream Beta translator.

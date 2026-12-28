@@ -24,9 +24,11 @@ import java.util.Map;
 public final class AdaptiveBlockChunk {
 
     private static final int PROMOTION_SIZE = 1024;
+    private static final int DEMOTION_SIZE = 256;
     private static final int BLOCKS_PER_CHUNK = 16 * 128 * 16;
     private Map<Integer, Integer> sparse;
     private short[] dense;
+    private int denseEntries;
 
     /** Returns (block ID &lt;&lt; 4) | metadata, or zero for uncached blocks. */
     public synchronized int get(final int index) {
@@ -38,7 +40,13 @@ public final class AdaptiveBlockChunk {
 
     public synchronized void set(final int index, final int value) {
         if (this.dense != null) {
+            final int previous = this.dense[index] & 0xFFFF;
             this.dense[index] = (short) value;
+            if (previous == 0 && value != 0) {
+                this.denseEntries++;
+            } else if (previous != 0 && value == 0 && --this.denseEntries <= DEMOTION_SIZE) {
+                this.demote();
+            }
             return;
         }
         if (value == 0) {
@@ -57,8 +65,22 @@ public final class AdaptiveBlockChunk {
         if (this.sparse.size() >= PROMOTION_SIZE) {
             this.dense = new short[BLOCKS_PER_CHUNK];
             this.sparse.forEach((position, block) -> this.dense[position] = (short) (int) block);
+            this.denseEntries = this.sparse.size();
             this.sparse = null;
         }
+    }
+
+    private void demote() {
+        final Map<Integer, Integer> remaining = new HashMap<>();
+        for (int i = 0; i < this.dense.length; i++) {
+            final int value = this.dense[i] & 0xFFFF;
+            if (value != 0) {
+                remaining.put(i, value);
+            }
+        }
+        this.sparse = remaining.isEmpty() ? null : remaining;
+        this.dense = null;
+        this.denseEntries = 0;
     }
 
 }

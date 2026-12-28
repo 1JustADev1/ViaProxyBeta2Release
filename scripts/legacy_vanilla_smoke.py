@@ -109,6 +109,8 @@ def packet(sock, beta):
         return packet_id, legacy.read_exact(sock, 10)
     if packet_id == 8 and beta:
         return packet_id, legacy.read_exact(sock, 2)
+    if packet_id == 9 and beta:
+        return packet_id, legacy.read_exact(sock, 1)
     if packet_id == 0x33:
         header = legacy.read_exact(sock, 17)
         x, y, z, width, height, depth, compressed = struct.unpack(">ihiBBBi", header)
@@ -253,6 +255,17 @@ def check_player(proxy, proxy_port, rcon_port, password, beta, alpha_protocol=6,
                     break
             else:
                 raise AssertionError("Early Alpha death disconnect was not received")
+        if beta and beta_protocol == 14:
+            # The Beta client replaces its world only when the dimension byte
+            # changes. Exercise a real world transition, chunk load and update.
+            reply = run(f"execute in minecraft:the_nether run tp {legacy.NAME} 0.5 80 0.5")
+            legacy.require("Teleported" in reply, f"Could not enter the Nether: {reply}")
+            until(client, True, lambda i, v: i == 9 and v == b"\xff", "Nether respawn")
+            until(client, True, lambda i, v: i == 0x33 and v[0] == (0, 0, 0), "Nether chunk")
+            run("execute in minecraft:the_nether run setblock 3 80 2 minecraft:air")
+            run("execute in minecraft:the_nether run setblock 3 80 2 minecraft:stone")
+            until(client, True, lambda i, v: i == 0x35 and v == block_update(3, 80, 2, 1), "Nether block update")
+            print("Beta-format protocol 14: real Nether respawn, chunk and block update passed")
         inventory_result = ", inventory, placement" if beta or alpha_protocol not in (1, 13, 14) else " (inventory and placement unsupported)"
         label = f"Beta-format protocol {beta_protocol} (synthetic)" if beta else f"Alpha protocol {alpha_protocol}"
         print(f"{label}: join, chunks, chat, movement, dig{inventory_result}, relative teleport and Y=0 passed")

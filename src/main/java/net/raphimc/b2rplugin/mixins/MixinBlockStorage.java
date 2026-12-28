@@ -21,6 +21,7 @@ import com.github.dirtpowered.betatorelease.data.chunk.Block;
 import com.github.dirtpowered.betatorelease.data.chunk.BlockStorage;
 import net.raphimc.b2rplugin.world.AdaptiveBlockChunk;
 import net.raphimc.b2rplugin.world.BlockCachePolicy;
+import net.raphimc.b2rplugin.world.ClearableBlockStorage;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
@@ -30,13 +31,18 @@ import java.util.Map;
 
 /** Retains loaded-chunk semantics without allocating dense arrays for every column. */
 @Mixin(BlockStorage.class)
-public abstract class MixinBlockStorage {
+public abstract class MixinBlockStorage implements ClearableBlockStorage {
 
     // The upstream field is a Map at runtime; all methods that access its
     // private ChunkPart values are replaced together below.
     @Shadow
     @Final
     private Map<Long, AdaptiveBlockChunk> blockStorage;
+
+    @Override
+    public void b2rClearChunks() {
+        this.blockStorage.clear();
+    }
 
     private static long chunkKey(final int chunkX, final int chunkZ) {
         return ((long) chunkX & 0xFFFFFFFFL) | (((long) chunkZ & 0xFFFFFFFFL) << 32);

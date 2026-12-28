@@ -1,6 +1,10 @@
 # Compiled class file
 *.class
 
+# Optional smoke-test dependencies and Python cache
+node_modules/
+__pycache__/
+
 # Log file
 *.log
 *.log.gz

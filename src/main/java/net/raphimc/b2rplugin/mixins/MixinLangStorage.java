@@ -18,7 +18,9 @@
 package net.raphimc.b2rplugin.mixins;
 
 import com.github.dirtpowered.betatorelease.data.lang.LangStorage;
+import com.github.dirtpowered.betatorelease.utils.Utils;
 import net.raphimc.b2rplugin.Beta2ReleasePlugin;
+import net.raphimc.b2rplugin.text.LegacyChatTransliterator;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
@@ -29,6 +31,11 @@ import java.nio.file.Paths;
 
 @Mixin(LangStorage.class)
 public abstract class MixinLangStorage {
+
+    @Redirect(method = "transformText", at = @At(value = "INVOKE", target = "Lcom/github/dirtpowered/betatorelease/utils/Utils;stripUnsupportedColors(Ljava/lang/String;)Ljava/lang/String;"))
+    private static String transliterateChatBeforeStrippingAccents(final String text) {
+        return Utils.stripUnsupportedColors(LegacyChatTransliterator.transliterateIfInChat(text));
+    }
 
     @Redirect(method = "init", at = @At(value = "INVOKE", target = "Ljava/nio/file/Paths;get(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;"))
     private static Path redirectLangFile(final String first, final String... more) {

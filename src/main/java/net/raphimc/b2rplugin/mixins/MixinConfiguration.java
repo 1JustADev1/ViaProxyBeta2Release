@@ -18,16 +18,15 @@
 package net.raphimc.b2rplugin.mixins;
 
 import com.electronwill.nightconfig.core.file.CommentedFileConfig;
+import com.electronwill.nightconfig.core.file.CommentedFileConfigBuilder;
+import com.electronwill.nightconfig.core.file.FileConfig;
 import com.github.dirtpowered.betatorelease.configuration.Configuration;
-import com.llamalad7.mixinextras.sugar.Local;
 import net.raphimc.b2rplugin.Beta2ReleasePlugin;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Constant;
-import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyConstant;
 import org.spongepowered.asm.mixin.injection.Redirect;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.util.Map;
 
@@ -49,9 +48,16 @@ public abstract class MixinConfiguration {
         return Beta2ReleasePlugin.ROOT_FOLDER.toPath().resolve("config.toml").toString();
     }
 
-    @Inject(method = "<init>", at = @At(value = "INVOKE", target = "Lcom/electronwill/nightconfig/core/file/CommentedFileConfig;save()V", shift = At.Shift.BEFORE))
-    private void removeUnsupportedOptions(final CallbackInfo ci, @Local final CommentedFileConfig config) {
+    @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lcom/electronwill/nightconfig/core/file/CommentedFileConfigBuilder;build()Lcom/electronwill/nightconfig/core/file/FileConfig;"))
+    private FileConfig prepareConfig(final CommentedFileConfigBuilder builder) {
+        // Complete the initial save before the constructor closes the config.
+        return builder.sync().build();
+    }
+
+    @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lcom/electronwill/nightconfig/core/file/CommentedFileConfig;save()V"))
+    private void removeUnsupportedOptionsAndSave(final CommentedFileConfig config) {
         OVERRIDE_OPTIONS.keySet().forEach(config::remove);
+        config.save();
     }
 
     @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lcom/electronwill/nightconfig/core/file/CommentedFileConfig;get(Ljava/lang/String;)Ljava/lang/Object;"))

@@ -53,3 +53,134 @@ jarTransformer {
         }
     }
 }
+
+tasks.register("movementHeightIntegrationTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.MovementHeightIntegrationTest"
+}
+
+tasks.register("relativeTeleportIntegrationTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.RelativeTeleportIntegrationTest"
+}
+
+tasks.register("modernInboundBridgeTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.session.ModernInboundBridgeTest"
+}
+
+tasks.register("blockStorageMixinIntegrationTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.world.BlockStorageMixinIntegrationTest"
+}
+
+tasks.register("partialChunkSectionsTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.world.PartialChunkSectionsTest"
+}
+
+tasks.register("partialChunkMixinTransformTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.world.PartialChunkMixinTransformTest"
+}
+
+tasks.register("partialChunkTranslatorIntegrationTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.world.PartialChunkTranslatorIntegrationTest"
+}
+
+tasks.register("transliterationTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.text.LegacyChatTransliteratorTest"
+}
+
+tasks.register("chatMixinTransformTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.text.LegacyChatMixinTransformTest"
+}
+
+tasks.register("alphaFramingTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.alpha.Alpha126PacketDecoderTest"
+}
+
+tasks.register("alphaLoginCodecTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.alpha.Alpha126LoginCodecTest"
+}
+
+tasks.register("alphaWorldCodecTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.alpha.Alpha126WorldCodecTest"
+}
+
+tasks.register("startupMixinTransformTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.StartupMixinTransformTest"
+}
+
+tasks.register("configurationMixinIntegrationTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.ConfigurationMixinIntegrationTest"
+}
+
+tasks.register("positionLoginOrderingTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.PositionLoginOrderingTest"
+}
+
+tasks.register("clientProtocolDetectorTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.ClientProtocolDetectorTest"
+}
+
+tasks.register("alphaSessionBridgeTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.alpha.Alpha126SessionBridgeTest"
+}
+
+tasks.register("alphaInventoryViewTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.alpha.Alpha126InventoryViewTest"
+}
+
+tasks.register("alphaBetaCodecIntegrationTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.alpha.Alpha126BetaCodecIntegrationTest"
+}
+
+tasks.register("alphaBeta173CodecIntegrationTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.alpha.Alpha126BetaCodecIntegrationTest"
+    args "B_1_7_3"
+}
+
+// These suites are standalone main classes, run by the JavaExec tasks above.
+// Gradle 9 otherwise fails the default Test task when it discovers no tests.
+tasks.named("test") {
+    failOnNoDiscoveredTests = false
+}
+
+tasks.named("check") {
+    dependsOn "movementHeightIntegrationTest", "relativeTeleportIntegrationTest", "modernInboundBridgeTest", "blockStorageMixinIntegrationTest", "partialChunkSectionsTest", "partialChunkMixinTransformTest", "partialChunkTranslatorIntegrationTest", "transliterationTest", "chatMixinTransformTest", "startupMixinTransformTest", "configurationMixinIntegrationTest", "positionLoginOrderingTest", "alphaFramingTest", "alphaLoginCodecTest", "alphaWorldCodecTest", "clientProtocolDetectorTest", "alphaSessionBridgeTest", "alphaInventoryViewTest", "alphaBetaCodecIntegrationTest", "alphaBeta173CodecIntegrationTest"
+}

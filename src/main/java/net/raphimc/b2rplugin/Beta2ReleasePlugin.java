@@ -19,13 +19,11 @@ package net.raphimc.b2rplugin;
 
 import com.github.dirtpowered.betatorelease.network.session.BetaPlayer;
 import com.mojang.authlib.GameProfile;
-import io.netty.buffer.ByteBuf;
-import io.netty.channel.ChannelHandlerContext;
-import io.netty.channel.SimpleChannelInboundHandler;
 import net.lenni0451.classtransform.mixinstranslator.MixinsTranslator;
 import net.lenni0451.classtransform.utils.loader.InjectionClassLoader;
 import net.lenni0451.lambdaevents.EventHandler;
 import net.lenni0451.reflect.stream.RStream;
+import net.raphimc.b2rplugin.alpha.Alpha126SessionBridge;
 import net.raphimc.viaproxy.ViaProxy;
 import net.raphimc.viaproxy.plugins.PluginManager;
 import net.raphimc.viaproxy.plugins.ViaProxyPlugin;
@@ -42,6 +40,7 @@ public class Beta2ReleasePlugin extends ViaProxyPlugin {
     public static final File ROOT_FOLDER = new File(PluginManager.PLUGINS_DIR, "Beta2Release");
     private List<BetaPlayer> b2rPlayers;
     private boolean b2rOnlineMode;
+    private boolean b2rStrictVersionCheck;
 
     @Override
     public void onEnable() {
@@ -50,21 +49,32 @@ public class Beta2ReleasePlugin extends ViaProxyPlugin {
         final InjectionClassLoader injectionClassLoader = (InjectionClassLoader) this.getClassLoader();
         injectionClassLoader.getTransformerManager().addTransformerPreprocessor(new MixinsTranslator());
         injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinBlockMappings");
+        injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinBlockStorage");
+        injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinPlayerPositionPacketHandler");
+        injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinPlayerLookMovePacketHandler");
         injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinConfiguration");
         injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinLangStorage");
         injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinModernClient");
         injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinServer");
+        injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinServerChunkDataTranslator");
+        injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinServerPlayerPositionRotationTranslator");
+        injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinServerChatTranslator");
+        injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinServerTitleTranslator");
 
         try {
             final Class<?> mainClass = injectionClassLoader.loadClass("com.github.dirtpowered.betatorelease.Main");
             RStream.of(mainClass).methods().by("main").invoke();
             this.b2rPlayers = RStream.of(mainClass).fields().by("server").stream().fields().by("onlinePlayers").get();
             this.b2rOnlineMode = RStream.of(mainClass).fields().by("server").stream().fields().by("configuration").stream().fields().by("onlineMode").get();
+            this.b2rStrictVersionCheck = RStream.of(mainClass).fields().by("server").stream().fields().by("configuration").stream().fields().by("strictVersionCheck").get();
         } catch (final Throwable e) {
             throw new RuntimeException("Failed to start Beta2Release", e);
         }
 
         ViaProxy.EVENT_MANAGER.register(this);
+        if (ClientProtocolDetector.experimentalAlphaEnabled()) {
+            Logger.LOGGER.warn("Experimental Alpha protocol 1-6, 13/14 support is enabled; gameplay and authentication are not verified.");
+        }
     }
 
     @EventHandler
@@ -73,28 +83,18 @@ public class Beta2ReleasePlugin extends ViaProxyPlugin {
             return;
         }
 
-        event.getChannel().pipeline().addFirst("b2r-initial-handler", new SimpleChannelInboundHandler<ByteBuf>() {
-            @Override
-            protected void channelRead0(final ChannelHandlerContext ctx, final ByteBuf msg) {
-                if (!ctx.channel().isOpen()) {
-                    return;
-                }
-                if (!msg.isReadable(2)) {
-                    return;
-                }
-
-                final int lengthOrPacketId = msg.getUnsignedByte(0);
-                ctx.pipeline().remove(this);
-
-                if ((lengthOrPacketId == 2 && msg.getByte(1) == 0)/*<= 1.3*/) {
-                    Logger.LOGGER.info("Detected pre 1.7 client connection. Adding Beta2Release handlers.");
-                    ServerPipelineHooker.addB2R(ctx.channel());
-                    ctx.pipeline().fireChannelRead(msg.retain());
-                } else {
-                    ctx.fireChannelRead(msg.retain());
-                }
+        event.getChannel().pipeline().addFirst("b2r-initial-handler", new ClientProtocolDetector(
+            ClientProtocolDetector.experimentalAlphaEnabled(),
+            channel -> {
+                Logger.LOGGER.info("Detected pre 1.7 client connection. Adding Beta2Release handlers.");
+                ServerPipelineHooker.addB2R(channel);
+            },
+            channel -> {
+                Logger.LOGGER.warn("Detected experimental Alpha-format connection; gameplay is restricted and incomplete.");
+                ServerPipelineHooker.addB2R(channel);
+                Alpha126SessionBridge.install(channel.pipeline(), this.b2rStrictVersionCheck, this.b2rOnlineMode);
             }
-        });
+        ));
     }
 
     @EventHandler

@@ -30,6 +30,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.util.ReferenceCountUtil;
 
 public class ViaProxyTcpSession extends TcpSession {
 
@@ -48,12 +49,7 @@ public class ViaProxyTcpSession extends TcpSession {
         this.embeddedChannel = new EmbeddedChannel();
         this.embeddedChannel.closeFuture().addListener(future -> ViaProxyTcpSession.this.viaProxyClientChannel.close());
         this.viaProxyClientChannel.closeFuture().addListener(future -> ViaProxyTcpSession.this.embeddedChannel.close());
-        this.viaProxyClientChannel.pipeline().addAfter("b2r-user_session", "mcpl-pipeline", new ChannelDuplexHandler() {
-            @Override
-            public void write(final ChannelHandlerContext ctx, final Object msg, final ChannelPromise promise) {
-                ViaProxyTcpSession.this.embeddedChannel.writeOneInbound(msg, promise);
-            }
-        });
+        this.viaProxyClientChannel.pipeline().addAfter("b2r-user_session", "mcpl-pipeline", new ModernInboundBridge(this.embeddedChannel));
 
         this.getPacketProtocol().newClientSession(this.client, this);
         final ChannelPipeline pipeline = this.embeddedChannel.pipeline();
@@ -81,6 +77,27 @@ public class ViaProxyTcpSession extends TcpSession {
                 this.exceptionCaught(null, e);
             }
         }
+    }
+
+    /** Drops late backend frames after the corresponding embedded session has closed. */
+    static final class ModernInboundBridge extends ChannelDuplexHandler {
+
+        private final EmbeddedChannel target;
+
+        ModernInboundBridge(final EmbeddedChannel target) {
+            this.target = target;
+        }
+
+        @Override
+        public void write(final ChannelHandlerContext ctx, final Object msg, final ChannelPromise promise) {
+            if (!this.target.isOpen()) {
+                ReferenceCountUtil.release(msg);
+                promise.trySuccess();
+                return;
+            }
+            this.target.writeOneInbound(msg, promise);
+        }
+
     }
 
 }

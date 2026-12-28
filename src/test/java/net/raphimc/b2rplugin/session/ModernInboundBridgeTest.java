@@ -17,9 +17,13 @@
  */
 package net.raphimc.b2rplugin.session;
 
+import com.github.dirtpowered.betaprotocollib.packet.Version_B1_7.data.V1_7_3ChatPacketData;
+import com.github.dirtpowered.betaprotocollib.packet.Version_B1_7.data.V1_7_3KickDisconnectPacketData;
+import com.github.dirtpowered.betatorelease.network.registry.SessionRegistry;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
 
 /** Exercises normal and late backend writes around embedded-session closure. */
@@ -28,7 +32,70 @@ public final class ModernInboundBridgeTest {
     private ModernInboundBridgeTest() {
     }
 
+    private static void pendingBuffersReleasedOnClose(final boolean closeClient) {
+        final EmbeddedChannel target = new EmbeddedChannel();
+        final EmbeddedChannel client = new EmbeddedChannel();
+        ViaProxyTcpSession.linkChannels(target, client);
+        final ByteBuf inbound = Unpooled.buffer().writeByte(1);
+        final ByteBuf outbound = Unpooled.buffer().writeByte(2);
+        target.writeInbound(inbound);
+        target.writeOutbound(outbound);
+        if (closeClient) {
+            client.close();
+        } else {
+            target.close();
+        }
+        if (target.isOpen() || client.isOpen() || inbound.refCnt() != 0 || outbound.refCnt() != 0) {
+            throw new AssertionError("Queued embedded buffers were not released on close (client=" + closeClient + ")");
+        }
+        client.finishAndReleaseAll();
+        target.finishAndReleaseAll();
+    }
+
+    private static void kickClosesSession() {
+        final EmbeddedChannel channel = new EmbeddedChannel();
+        final SessionRegistry registry = new SessionRegistry();
+        final ViaProxyBetaSession session = new ViaProxyBetaSession(null, channel, registry, null);
+        channel.pipeline().addLast("b2r-user_session", session);
+        final V1_7_3ChatPacketData chat = new V1_7_3ChatPacketData("still connected");
+        session.sendPacket(chat);
+        if (!channel.isOpen() || channel.readOutbound() != chat || !registry.getSessions().contains(session)) {
+            throw new AssertionError("Normal packet closed or unregistered the session");
+        }
+        final V1_7_3KickDisconnectPacketData kick = new V1_7_3KickDisconnectPacketData("test kick");
+        session.sendPacket(kick);
+        if (channel.isOpen() || channel.readOutbound() != kick || registry.getSessions().contains(session)) {
+            throw new AssertionError("Kick did not close and unregister the session after sending");
+        }
+        channel.finishAndReleaseAll();
+    }
+
+    private static void lateOutboundFrameReleased() {
+        final EmbeddedChannel channel = new EmbeddedChannel();
+        final ByteBuf missing = Unpooled.buffer().writeByte(3);
+        ViaProxyTcpSession.forwardToClient(channel, missing);
+        if (missing.refCnt() != 0) {
+            throw new AssertionError("Frame retained after pipeline removal");
+        }
+        channel.pipeline().addLast("mcpl-pipeline", new ChannelInboundHandlerAdapter());
+        final ByteBuf live = Unpooled.buffer().writeByte(4);
+        ViaProxyTcpSession.forwardToClient(channel, live);
+        if (channel.readInbound() != live || live.readUnsignedByte() != 4) {
+            throw new AssertionError("Live frame was not delivered to ViaProxy");
+        }
+        live.release();
+        channel.close();
+        final ByteBuf closed = Unpooled.buffer().writeByte(5);
+        ViaProxyTcpSession.forwardToClient(channel, closed);
+        if (closed.refCnt() != 0) {
+            throw new AssertionError("Frame retained after ViaProxy channel closure");
+        }
+        channel.finishAndReleaseAll();
+    }
+
     public static void main(final String[] args) {
+        kickClosesSession();
+        lateOutboundFrameReleased();
         final EmbeddedChannel target = new EmbeddedChannel();
         final EmbeddedChannel channel = new EmbeddedChannel(new ViaProxyTcpSession.ModernInboundBridge(target));
         final ByteBuf live = Unpooled.buffer().writeByte(42);
@@ -46,7 +113,10 @@ public final class ModernInboundBridgeTest {
         channel.checkException();
         channel.finishAndReleaseAll();
         target.finishAndReleaseAll();
-        System.out.println("Modern inbound bridge closure test passed");
+        for (int i = 0; i < 1000; i++) {
+            pendingBuffersReleasedOnClose(i % 2 == 0);
+        }
+        System.out.println("Modern inbound bridge closure and queued-buffer stress tests passed");
     }
 
 }

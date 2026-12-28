@@ -20,7 +20,11 @@ package net.raphimc.b2rplugin;
 import com.github.dirtpowered.betaprotocollib.packet.Version_B1_7.data.V1_7_3PlayerLookMovePacketData;
 import com.github.dirtpowered.betaprotocollib.utils.Location;
 import com.github.dirtpowered.betatorelease.network.session.Session;
+import com.github.dirtpowered.betatorelease.proxy.ModernClient;
 import com.github.steveice10.mc.protocol.data.game.entity.player.PositionElement;
+import com.github.steveice10.mc.protocol.packet.ingame.client.player.ClientPlayerPositionRotationPacket;
+import com.github.steveice10.mc.protocol.packet.ingame.client.world.ClientTeleportConfirmPacket;
+import com.github.steveice10.packetlib.packet.Packet;
 import com.github.steveice10.mc.protocol.packet.ingame.server.entity.player.ServerPlayerPositionRotationPacket;
 import io.netty.channel.embedded.EmbeddedChannel;
 import net.lenni0451.classtransform.TransformerManager;
@@ -55,7 +59,7 @@ public final class RelativeTeleportIntegrationTest {
         final Object translator = type.getConstructor().newInstance();
         final Method translate = type.getMethod("translate", ServerPlayerPositionRotationPacket.class, Session.class);
         final EmbeddedChannel channel = new EmbeddedChannel();
-        final Session session = new Session(null, channel, null, null);
+        final RecordingSession session = new RecordingSession(channel);
         session.setLoggedIn(true);
         final PositionElement[] elements = PositionElement.values();
         for (int mask = 0; mask < 1 << elements.length; mask++) {
@@ -79,6 +83,14 @@ public final class RelativeTeleportIntegrationTest {
             final float yaw = 5 + (relative.contains(PositionElement.YAW) ? 30 : 0);
             final float pitch = 6 + (relative.contains(PositionElement.PITCH) ? -10 : 0);
             final Location cached = session.getBetaPlayer().getLocation();
+            if (session.modern.packets.size() != 2
+                    || !(session.modern.packets.get(0) instanceof ClientPlayerPositionRotationPacket ack)
+                    || !close(ack.getX(), x) || !close(ack.getY(), y) || !close(ack.getZ(), z)
+                    || !close(ack.getYaw(), yaw) || !close(ack.getPitch(), pitch)
+                    || !(session.modern.packets.get(1) instanceof ClientTeleportConfirmPacket)) {
+                throw new AssertionError("Modern teleport acknowledgement was wrong for mask " + mask);
+            }
+            session.modern.packets.clear();
             if (!close(result.getX(), x) || !close(result.getY(), y + EYE_HEIGHT)
                     || !close(result.getStance(), y + EYE_HEIGHT) || !close(result.getZ(), z)
                     || !close(result.getYaw(), yaw) || !close(result.getPitch(), pitch)
@@ -102,6 +114,37 @@ public final class RelativeTeleportIntegrationTest {
 
     private static boolean close(final double actual, final double expected) {
         return Math.abs(actual - expected) < 0.000001;
+    }
+
+    private static final class RecordingSession extends Session {
+
+        private final RecordingModernClient modern;
+
+        private RecordingSession(final EmbeddedChannel channel) {
+            super(null, channel, null, null);
+            this.modern = new RecordingModernClient(this);
+        }
+
+        @Override
+        public ModernClient getModernClient() {
+            return this.modern;
+        }
+
+    }
+
+    private static final class RecordingModernClient extends ModernClient {
+
+        private final List<Packet> packets = new ArrayList<>();
+
+        private RecordingModernClient(final Session session) {
+            super(session);
+        }
+
+        @Override
+        public void sendModernPacket(final Packet packet) {
+            this.packets.add(packet);
+        }
+
     }
 
     private static final class TranslatorLoader extends ClassLoader {

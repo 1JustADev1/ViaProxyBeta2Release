@@ -209,9 +209,16 @@ in before flushing the initial position, avoiding a race that could discard an
 immediate movement packet. A transformed-method test checks this ordering.
 The same position translator now resolves relative teleport components against
 cached feet coordinates; another test covers all 32 flag combinations and
-consecutive teleports. Movement at Y=0 or below updates the cache, except for
-vehicle sentinel packets. A channel test checks that a late backend frame is
-released when the embedded session has closed. The MCProtocolLib used in this
+consecutive teleports. The upstream serverbound teleport response incorrectly
+used legacy eye Y; it now uses feet Y, checked for all 32 flag combinations.
+This fixes a concrete coordinate error, but is not proven to explain the
+intermittent movement failure described below. Movement at Y=0 or below updates
+the cache, except for vehicle sentinel packets. A channel test checks that a
+late backend frame is released when the embedded session has closed. Embedded
+inbound/outbound queues are also released on either side closing, and terminal
+Beta kicks close and unregister their sessions after the packet is flushed.
+The reference-count test repeats both close orders 1,000 times; a mutant without
+queue cleanup fails that test. The MCProtocolLib used in this
 fixture was built from the upstream 1.12.2-2 tag, with a local
 `getRawMessage` compatibility change: the configured fixed artifact was not
 available and equivalence is not established. The MCStructs 2.5.4 release is
@@ -251,14 +258,33 @@ handshake, and a synthetic disconnect. Optional `--strict-version-check` and
 `--language-file /path/to/en_us.lang` additionally checks that startup loads a
 non-empty English translation file without a network download;
 the strict test also checks Beta 1.7.3 still connects. The play test uses a local
-`minecraft-protocol` 1.20.4 peer with its pinned registry data. For all nine
-protocol variants (Alpha 13/14 and 1–6, and Beta 14) it checks login, initial position,
+`minecraft-protocol` 1.20.4 peer with its pinned registry data. For all ten
+protocol variants (Alpha 13/14 and 1–6, and Beta-format 13/14) it checks login, initial position,
 an immediate movement, chat in both directions, scripted sneak start/stop,
 dig start/finish, an all-air chunk and a
 subsequent stone block update. It also checks Alpha's aborted-dig and
 foreign-entity-action filtering and an above-height block update. ViaProxy
 itself may still perform its own update checks; the mock backend and test
-connections are restricted to loopback.
+connections are restricted to loopback. Beta-format 13 is a limited synthetic
+probe related to Beta 1.6–1.6.6, not verified compatibility: the test uses the
+Beta 1.7.3 layout and has no real 1.6 client, and 1.7-only blocks and items are
+not yet filtered. It requires `strict-version-check = false` and must not be
+considered supported.
+
+An optional disconnect stress test sends fragmented handshakes and alternates
+client/server disconnects, with Netty paranoid leak detection. With JDK `jcmd`
+it can compare live session and bridge object counts after garbage collection:
+
+```sh
+python3 scripts/legacy_login_smoke.py --viaproxy /path/to/ViaProxy.jar \
+  --plugin /path/to/plugin.jar --disconnect-stress 500 --jcmd /path/to/jcmd
+```
+
+A 512-session run (including warmup) had zero live `ViaProxyBetaSession` and
+`Alpha126GameplayBridge` instances in both heap histograms, and no Netty leak,
+closed-channel or illegal-reference-count report. This is limited coverage, not
+a proof of no leaks: it does not measure all class types, native memory,
+long-running loaded worlds or real-client behavior.
 
 These scripts passed against ViaProxy 3.5.1 and a **temporary, locally assembled
 fixture plugin**, not the configured release build. That fixture uses the
@@ -287,12 +313,16 @@ requests during startup. The test builds a platform at Y=63 because a modern
 superflat spawn can be below the legacy world range. It checks a real join,
 chunk contents, chat, movement, server-side block changes and digging, inventory
 and placement, relative teleport, and movement at Y=0 for Alpha protocols 13/14
-and 1–6 and Beta 14; inventory and placement are excluded for Alpha 13/14/1.
+and 1–6 and Beta-format 13/14; inventory and placement are excluded for Alpha
+13/14/1. Beta 13 here is a synthetic layout probe, not established Beta 1.6.6
+support.
 The script also verifies the safe death disconnect for Alpha 13/14 and 1–4.
 It passed with ViaProxy 3.5.1 and the temporary fixture plugin
 described above. One later run failed because the first movement did not reach
-the expected server position; an immediate rerun passed all variants. The cause
-is unresolved, so this movement path may be intermittent. The synthetic
+the expected server position; an immediate rerun passed all variants. After
+the feet-Y acknowledgement correction, three subsequent full runs passed. The
+cause of the original failure is not established, so this movement path may
+still be intermittent. The synthetic
 clients send only scripted packets: rendering, complete gameplay, other world
 generation and authentication interoperability were not tested. In particular,
 modern Y below 0 or above 127 is not generally translated into a playable

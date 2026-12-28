@@ -190,7 +190,7 @@ def run_checks(process, proxy_port, backend, backend_port):
         raise AssertionError("Unsupported Alpha version reached the backend")
     backend.settimeout(8)
 
-    for beta, version in ((False, 13), (False, 14), (False, 1), (False, 2), (False, 3), (False, 4), (False, 5), (False, 6), (True, 14)):
+    for beta, version in ((False, 13), (False, 14), (False, 1), (False, 2), (False, 3), (False, 4), (False, 5), (False, 6), (True, 13), (True, 14)):
         with connect_when_ready(proxy_port, process) as client:
             if beta or version != 13:
                 handshake(client, beta)
@@ -200,7 +200,8 @@ def run_checks(process, proxy_port, backend, backend_port):
                 assert_backend_handshake(upstream, backend_port)
                 mock_disconnect(upstream)
                 require(legacy_message(client, beta) == (255, KICK), "Disconnect did not reach legacy client")
-        print(f"{'Beta 1.7.3' if beta else f'Alpha protocol {version}'} login and disconnect passed")
+        label = f"Beta-format protocol {version} (synthetic)" if beta else f"Alpha protocol {version}"
+        print(f"{label} login and disconnect passed")
     print("Unsupported Alpha protocol was rejected before backend connection")
 
 
@@ -220,6 +221,12 @@ def run_restricted_checks(process, proxy_port, backend, backend_port, online_mod
                 packet_id, message = legacy_message(client, False)
                 require(packet_id == 255, f"Strict version check accepted Alpha protocol {version}: {message!r}")
                 require(client.recv(1) == b"", "Strict version rejection did not close the socket")
+        with connect_when_ready(proxy_port, process) as client:
+            handshake(client, True)
+            login(client, True, 13)
+            packet_id, message = legacy_message(client, True)
+            require(packet_id == 255 and "version" in message.lower(), "Strict version check accepted Beta protocol 13")
+            require(client.recv(1) == b"", "Strict Beta version rejection did not close the socket")
     backend.settimeout(0.5)
     try:
         unexpected, _ = backend.accept()
@@ -239,7 +246,56 @@ def run_restricted_checks(process, proxy_port, backend, backend_port, online_mod
                 mock_disconnect(upstream)
                 require(legacy_message(client, True) == (255, KICK), "Strict check broke Beta 1.7.3")
     print("Online-mode Alpha 1.0.15 rejected before backend" if online_mode else
-          "Strict version check rejects Alpha 13/14 and still allows Beta 1.7.3")
+          "Strict version check rejects Alpha 13/14 and Beta 13, and still allows Beta 1.7.3")
+
+
+def heap_session_counts(jcmd, pid):
+    result = subprocess.run([jcmd, str(pid), "GC.class_histogram"], capture_output=True, text=True, timeout=60, check=True)
+    names = ("net.raphimc.b2rplugin.session.ViaProxyBetaSession",
+             "net.raphimc.b2rplugin.alpha.Alpha126GameplayBridge")
+    counts = {name: 0 for name in names}
+    for line in result.stdout.splitlines():
+        match = re.match(r"\s*\d+:\s+(\d+)\s+\d+\s+(\S+)", line)
+        if match:
+            name = match.group(2).split("/")[0]
+            if name in counts:
+                counts[name] += int(match.group(1))
+    return counts
+
+
+def disconnect_stress(process, proxy_port, backend, backend_port, count, jcmd, lines):
+    def run_batch(size, offset):
+        for i in range(offset, offset + size):
+            with connect_when_ready(proxy_port, process) as client:
+                if i % 5 == 0:
+                    # Leave a fragmented detector prefix behind on close.
+                    client.sendall(b"\x02\x00")
+                    continue
+                beta = i % 3 == 0
+                version = 14 if beta else (13 if i % 3 == 1 else 6)
+                if beta or version != 13:
+                    handshake(client, beta)
+                login(client, beta, version)
+                with backend.accept()[0] as upstream:
+                    upstream.settimeout(8)
+                    assert_backend_handshake(upstream, backend_port)
+                    if i % 2:
+                        mock_disconnect(upstream)
+                        require(legacy_message(client, beta) == (255, KICK), "Stress disconnect was not forwarded")
+                    # Other iterations close the client first, after backend login.
+    run_batch(12, 0)
+    time.sleep(2)
+    before = heap_session_counts(jcmd, process.pid) if jcmd else None
+    run_batch(count, 12)
+    time.sleep(2)
+    if jcmd:
+        after = heap_session_counts(jcmd, process.pid)
+        print(f"Live session/bridge objects after GC: before={before}, after={after}")
+        require(all(after[name] <= before[name] + 3 for name in before), "Live session objects grew during disconnect stress")
+    require(not any("LEAK:" in line for line in lines), "Netty reported a buffer leak")
+    unexpected = [line for line in lines if "IllegalReferenceCountException" in line or "ClosedChannelException" in line]
+    require(not unexpected, f"Disconnect stress logged unexpected channel errors: {unexpected[:3]}")
+    print(f"Disconnect stress passed: {count + 12} sessions, including incomplete and abrupt disconnects")
 
 
 def main():
@@ -248,10 +304,21 @@ def main():
     parser.add_argument("--plugin", required=True, type=Path, help="Path to packaged plugin JAR")
     parser.add_argument("--java", default="java", help="Java 21+ executable")
     parser.add_argument("--language-file", type=Path, help="Optional existing en_us.lang for startup verification")
+    parser.add_argument("--jcmd", help="Optional JDK jcmd executable for live-session heap counts after GC")
+    parser.add_argument("--disconnect-stress", type=int, default=0, metavar="COUNT", help="Repeat login and interrupted-disconnect checks")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--strict-version-check", action="store_true", help="Test strict Beta version enforcement")
     modes.add_argument("--online-mode", action="store_true", help="Test fail-closed Alpha 1.0.15 authentication")
     args = parser.parse_args()
+    if args.disconnect_stress < 0 or args.disconnect_stress > 5000:
+        parser.error("--disconnect-stress must be between 0 and 5000")
+    if args.disconnect_stress and (args.online_mode or args.strict_version_check):
+        parser.error("--disconnect-stress cannot be combined with restrictive login modes")
+    if args.jcmd and not args.disconnect_stress:
+        parser.error("--jcmd requires --disconnect-stress")
+    jcmd = shutil.which(args.jcmd) if args.jcmd else None
+    if args.jcmd and not jcmd:
+        parser.error("jcmd executable was not found")
     viaproxy = args.viaproxy.resolve(strict=True)
     plugin = args.plugin.resolve(strict=True)
     java = shutil.which(args.java)
@@ -288,7 +355,8 @@ def main():
             reservation.bind(("127.0.0.1", 0))
             proxy_port = reservation.getsockname()[1]
             reservation.close()
-            command = [java, "-Djava.awt.headless=true", "-Db2r.experimentalAlpha=true", "-jar", str(viaproxy),
+            command = [java, "-Djava.awt.headless=true", "-Db2r.experimentalAlpha=true",
+                       "-Dio.netty.leakDetection.level=paranoid", "-jar", str(viaproxy),
                        "cli", "--bind-address", f"127.0.0.1:{proxy_port}", "--backend-address", f"127.0.0.1:{backend_port}",
                        "--backend-version", "1.20.4"]
             process = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -309,7 +377,9 @@ def main():
                     require(any(re.search(r"Loaded [1-9][0-9]* translations from en_us\.lang", line) for line in lines),
                             "ViaProxy did not load translations from the supplied language file")
                     print("Non-empty English translation file loaded successfully")
-                if args.strict_version_check or args.online_mode:
+                if args.disconnect_stress:
+                    disconnect_stress(process, proxy_port, backend, backend_port, args.disconnect_stress, jcmd, lines)
+                elif args.strict_version_check or args.online_mode:
                     run_restricted_checks(process, proxy_port, backend, backend_port, args.online_mode)
                 else:
                     run_checks(process, proxy_port, backend, backend_port)

@@ -164,16 +164,16 @@ def wait_server(run, command, expected):
     raise AssertionError(f"Server response did not contain {expected!r}: {result!r}")
 
 
-def check_player(proxy, proxy_port, rcon_port, password, beta, alpha_protocol=6):
+def check_player(proxy, proxy_port, rcon_port, password, beta, alpha_protocol=6, beta_protocol=14):
     global ACTIVE_ALPHA_PROTOCOL
     ACTIVE_ALPHA_PROTOCOL = alpha_protocol
-    legacy.NAME = "VanillaBeta" if beta else f"VanillaAlpha{alpha_protocol}"
+    legacy.NAME = f"VanillaBeta{beta_protocol}" if beta else f"VanillaAlpha{alpha_protocol}"
     string = legacy.beta_string if beta else legacy.alpha_string
     run = lambda cmd: rcon(rcon_port, password, cmd)
     with legacy.connect_when_ready(proxy_port, proxy) as client:
         if beta or alpha_protocol != 13:
             legacy.handshake(client, beta)
-        legacy.login(client, beta, 14 if beta else alpha_protocol)
+        legacy.login(client, beta, beta_protocol if beta else alpha_protocol)
         entity = until(client, beta, lambda i, _: i == 1, "login")
         position = until(client, beta, lambda i, _: i == 0x0D, "initial position")
         x, eye, stance, z, yaw, pitch, _ = struct.unpack(">ddddff?", position)
@@ -254,7 +254,8 @@ def check_player(proxy, proxy_port, rcon_port, password, beta, alpha_protocol=6)
             else:
                 raise AssertionError("Early Alpha death disconnect was not received")
         inventory_result = ", inventory, placement" if beta or alpha_protocol not in (1, 13, 14) else " (inventory and placement unsupported)"
-        print(f"{'Beta 1.7.3' if beta else f'Alpha protocol {alpha_protocol}'}: join, chunks, chat, movement, dig{inventory_result}, relative teleport and Y=0 passed")
+        label = f"Beta-format protocol {beta_protocol} (synthetic)" if beta else f"Alpha protocol {alpha_protocol}"
+        print(f"{label}: join, chunks, chat, movement, dig{inventory_result}, relative teleport and Y=0 passed")
 
 
 def main():
@@ -323,6 +324,7 @@ def main():
             check_player(via, proxy_port, rcon_port, password, False, 4)
             check_player(via, proxy_port, rcon_port, password, False, 5)
             check_player(via, proxy_port, rcon_port, password, False, 6)
+            check_player(via, proxy_port, rcon_port, password, True, beta_protocol=13)
             check_player(via, proxy_port, rcon_port, password, True)
         except Exception:
             print("\nLast ViaProxy log lines:\n" + "\n".join(via_lines[-80:]), file=sys.stderr)

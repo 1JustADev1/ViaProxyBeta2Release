@@ -18,12 +18,15 @@
 package net.raphimc.b2rplugin.session;
 
 import com.github.dirtpowered.betaprotocollib.model.Packet;
+import com.github.dirtpowered.betaprotocollib.packet.Version_B1_7.data.V1_7_3KickDisconnectPacketData;
 import com.github.dirtpowered.betatorelease.Server;
 import com.github.dirtpowered.betatorelease.network.registry.SessionRegistry;
 import com.github.dirtpowered.betatorelease.network.session.Session;
 import com.github.dirtpowered.betatorelease.proxy.translator.registry.BetaToModernRegistry;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelFutureListener;
 
 public class ViaProxyBetaSession extends Session {
 
@@ -38,7 +41,12 @@ public class ViaProxyBetaSession extends Session {
     @Override
     public void sendPacket(final Packet packet) {
         if (this.channel.isActive()) {
-            this.channel.pipeline().context("b2r-user_session").writeAndFlush(packet);
+            final ChannelFuture write = this.channel.pipeline().context("b2r-user_session").writeAndFlush(packet);
+            if (packet instanceof V1_7_3KickDisconnectPacketData) {
+                // A kick is terminal. Upstream only writes it; a client that
+                // ignores the packet otherwise keeps its session registered.
+                write.addListener(ChannelFutureListener.CLOSE);
+            }
         }
     }
 

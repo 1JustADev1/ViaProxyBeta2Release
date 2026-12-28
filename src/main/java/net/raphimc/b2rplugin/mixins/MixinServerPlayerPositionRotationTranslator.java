@@ -21,8 +21,10 @@ import com.github.dirtpowered.betaprotocollib.model.Packet;
 import com.github.dirtpowered.betaprotocollib.utils.Location;
 import com.github.dirtpowered.betatorelease.network.session.BetaPlayer;
 import com.github.dirtpowered.betatorelease.network.session.Session;
+import com.github.dirtpowered.betatorelease.proxy.ModernClient;
 import com.github.dirtpowered.betatorelease.proxy.translator.clientbound.ServerPlayerPositionRotationTranslator;
 import com.github.steveice10.mc.protocol.data.game.entity.player.PositionElement;
+import com.github.steveice10.mc.protocol.packet.ingame.client.player.ClientPlayerPositionRotationPacket;
 import com.github.steveice10.mc.protocol.packet.ingame.server.entity.player.ServerPlayerPositionRotationPacket;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -63,6 +65,18 @@ public abstract class MixinServerPlayerPositionRotationTranslator {
         // Beta's clientbound position uses eye Y, but subsequent serverbound
         // positions and modern relative teleport deltas use feet Y.
         player.updateLocation(x, eyeY - LEGACY_EYE_HEIGHT, z, yaw, pitch);
+    }
+
+    @Redirect(method = "translate(Lcom/github/steveice10/mc/protocol/packet/ingame/server/entity/player/ServerPlayerPositionRotationPacket;Lcom/github/dirtpowered/betatorelease/network/session/Session;)V", at = @At(value = "INVOKE", target = "Lcom/github/dirtpowered/betatorelease/proxy/ModernClient;sendModernPacket(Lcom/github/steveice10/packetlib/packet/Packet;)V"))
+    private void useFeetPositionForModernAck(final ModernClient client, final com.github.steveice10.packetlib.packet.Packet packet) {
+        if (packet instanceof ClientPlayerPositionRotationPacket position) {
+            // Modern serverbound movement uses feet Y, not the eye Y sent to
+            // the legacy client. All other settings and confirms are unchanged.
+            client.sendModernPacket(new ClientPlayerPositionRotationPacket(position.isOnGround(), position.getX(),
+                position.getY() - LEGACY_EYE_HEIGHT, position.getZ(), (float) position.getYaw(), (float) position.getPitch()));
+        } else {
+            client.sendModernPacket(packet);
+        }
     }
 
     @Redirect(method = "translate(Lcom/github/steveice10/mc/protocol/packet/ingame/server/entity/player/ServerPlayerPositionRotationPacket;Lcom/github/dirtpowered/betatorelease/network/session/Session;)V", at = @At(value = "INVOKE", target = "Lcom/github/dirtpowered/betatorelease/network/session/Session;sendPacket(Lcom/github/dirtpowered/betaprotocollib/model/Packet;)V"))

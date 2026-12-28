@@ -47,8 +47,7 @@ public class ViaProxyTcpSession extends TcpSession {
     @Override
     public void connect(final boolean wait) {
         this.embeddedChannel = new EmbeddedChannel();
-        this.embeddedChannel.closeFuture().addListener(future -> ViaProxyTcpSession.this.viaProxyClientChannel.close());
-        this.viaProxyClientChannel.closeFuture().addListener(future -> ViaProxyTcpSession.this.embeddedChannel.close());
+        linkChannels(this.embeddedChannel, this.viaProxyClientChannel);
         this.viaProxyClientChannel.pipeline().addAfter("b2r-user_session", "mcpl-pipeline", new ModernInboundBridge(this.embeddedChannel));
 
         this.getPacketProtocol().newClientSession(this.client, this);
@@ -66,17 +65,39 @@ public class ViaProxyTcpSession extends TcpSession {
         }
     }
 
+    /** Close both sides and release any embedded packets left queued on disconnect. */
+    static void linkChannels(final EmbeddedChannel target, final Channel client) {
+        target.closeFuture().addListener(future -> {
+            try {
+                target.finishAndReleaseAll();
+            } finally {
+                client.close();
+            }
+        });
+        client.closeFuture().addListener(future -> target.close());
+    }
+
     @Override
     public void send(final Packet packet) {
         super.send(packet);
         final ByteBuf data = this.embeddedChannel.readOutbound();
         if (data != null) {
             try {
-                this.viaProxyClientChannel.pipeline().context("mcpl-pipeline").fireChannelRead(data);
+                forwardToClient(this.viaProxyClientChannel, data);
             } catch (final Throwable e) {
                 this.exceptionCaught(null, e);
             }
         }
+    }
+
+    /** Transfer a packet to ViaProxy, or release it if the pipeline is already gone. */
+    static void forwardToClient(final Channel client, final ByteBuf data) {
+        final ChannelHandlerContext context = client.pipeline().context("mcpl-pipeline");
+        if (!client.isActive() || context == null) {
+            data.release();
+            return;
+        }
+        context.fireChannelRead(data);
     }
 
     /** Drops late backend frames after the corresponding embedded session has closed. */

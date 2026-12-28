@@ -54,11 +54,11 @@ def read_empty_string(client):
     require(read_exact(client, 2) == b"\x00\x00", "Unexpected player name in legacy login response")
 
 
-def check_play(process, proxy_port, beta, alpha_protocol=6):
+def check_play(process, proxy_port, beta, alpha_protocol=6, beta_protocol=14):
     with connect_when_ready(proxy_port, process) as client:
         if beta or alpha_protocol != 13:
             handshake(client, beta)
-        login(client, beta, 14 if beta else alpha_protocol)
+        login(client, beta, beta_protocol if beta else alpha_protocol)
         require(next_packet_id(client) == 0x01, "Legacy login response was not received")
         entity_id = struct.unpack(">i", read_exact(client, 4))[0]
         require(entity_id == 42, "Wrong player entity ID")
@@ -127,7 +127,8 @@ def check_play(process, proxy_port, beta, alpha_protocol=6):
         if not beta:
             client.sendall(b"\x03" + string("high please"))
             require(legacy_message(client, beta) == (3, "high-ok"), "Above-height block update was not filtered")
-        print(f"{'Beta 1.7.3' if beta else f'Alpha protocol {alpha_protocol}'} join, movement, chat, sneak, dig and world passed")
+        label = f"Beta-format protocol {beta_protocol} (synthetic)" if beta else f"Alpha protocol {alpha_protocol}"
+        print(f"{label} join, movement, chat, sneak, dig and world passed")
 
 
 def main():
@@ -183,6 +184,7 @@ def main():
             check_play(via, proxy_port, False, 4)
             check_play(via, proxy_port, False, 5)
             check_play(via, proxy_port, False, 6)
+            check_play(via, proxy_port, True, beta_protocol=13)
             check_play(via, proxy_port, True)
         except Exception:
             print("\nLast ViaProxy log lines:\n" + "\n".join(via_lines[-80:]), file=sys.stderr)

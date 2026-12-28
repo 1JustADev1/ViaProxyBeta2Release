@@ -26,6 +26,7 @@ import com.github.dirtpowered.betatorelease.proxy.translator.registry.BetaToMode
 import io.netty.channel.EventLoopGroup;
 import io.netty.util.concurrent.Future;
 import net.lenni0451.classtransform.annotations.CShadow;
+import net.raphimc.b2rplugin.ServerLifecycle;
 import net.raphimc.b2rplugin.ServerPipelineHooker;
 import net.raphimc.b2rplugin.session.ViaProxyBetaSession;
 import org.spongepowered.asm.mixin.Final;
@@ -33,10 +34,14 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
 
 @Mixin(Server.class)
 public abstract class MixinServer {
@@ -51,6 +56,18 @@ public abstract class MixinServer {
 
     @CShadow(makeMutable = true)
     private List<BetaPlayer> onlinePlayers;
+
+    @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Ljava/util/concurrent/Executors;newSingleThreadScheduledExecutor(Ljava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ScheduledExecutorService;"))
+    private ScheduledExecutorService trackTickExecutor(final ThreadFactory factory) {
+        return ServerLifecycle.newTickExecutor(factory);
+    }
+
+    @Inject(method = "stop", at = @At("HEAD"))
+    private void stopTrackedResources(final CallbackInfo ci) {
+        ServerLifecycle.stopTickExecutors();
+        this.sessionRegistry.getSessions().forEach(session -> session.getChannel().close());
+        this.onlinePlayers.clear();
+    }
 
     @Overwrite
     private void bind(final String address, final int port) {

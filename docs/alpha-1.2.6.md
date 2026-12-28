@@ -347,16 +347,24 @@ concurrent loop. Later runs rotate through every supported Alpha layout and
 can expose additional failures. A later three-minute run with additional
 packet-trace instrumentation completed 2,466 sessions, with the selected
 classes returning to baseline after each drained sample. Instrumentation can
-change timing, and an uninstrumented run still timed out; neither result
-establishes the cause or proves an absence of leaks.
+change timing, and an uninstrumented run still timed out. A subsequent
+instrumented failure showed an open backend with auto-read disabled after both
+proxy connection states had reached PLAY; this narrows the investigation but
+does not establish the cause. An attempted change to write-acknowledgement
+ordering broke compression during login and was reverted. A later uninstrumented
+soak with lifecycle cleanup also timed out on a Beta 1.7.3-format (protocol 14)
+synthetic client, so the observed problem is not limited to Alpha. None of these
+results proves an absence of leaks or that the timeout is fixed.
 
-A source review also found a separate shutdown-lifecycle limitation in the
-substituted upstream Beta2Release: its `Server` creates a scheduled tick
-executor without keeping it for shutdown, and `Main` registers a JVM shutdown
-hook. The plugin currently has no corresponding disable cleanup. Consequently,
-plugin unload/reload within a running JVM may retain the old server, thread and
-classloader; this is distinct from a per-session leak. Hot reload is not
-verified or recommended. Restart the whole ViaProxy process instead.
+A source review found a separate shutdown-lifecycle issue in the substituted
+upstream Beta2Release: its `Server` creates a scheduled tick executor without
+keeping it for shutdown, and `Main` registers a JVM shutdown hook. The plugin
+now tracks these resources and attempts to close sessions and stop the worker
+on disable or failed startup. Tests exercise the transformed shutdown and an
+embedded active session; a separate runtime probe also observed the tick thread
+stopping when disable was called. This does not establish that all resources or
+classloaders can be unloaded, and complete hot reload remains unverified and
+is not recommended. Restart the whole ViaProxy process instead.
 
 These scripts passed against ViaProxy 3.5.1 and a **temporary, locally assembled
 fixture plugin**, not the configured release build. That fixture uses the

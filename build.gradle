@@ -66,6 +66,12 @@ tasks.register("relativeTeleportIntegrationTest", JavaExec) {
     mainClass = "net.raphimc.b2rplugin.RelativeTeleportIntegrationTest"
 }
 
+tasks.register("serverLifecycleTest", JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "net.raphimc.b2rplugin.ServerLifecycleTest"
+}
+
 tasks.register("onlinePlayersTransformTest", JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
@@ -200,5 +206,5 @@ tasks.named("test") {
 }
 
 tasks.named("check") {
-    dependsOn "onlinePlayersTransformTest", "sessionCacheIntegrationTest", "blockChangeTranslatorIntegrationTest", "movementHeightIntegrationTest", "relativeTeleportIntegrationTest", "modernInboundBridgeTest", "blockStorageMixinIntegrationTest", "partialChunkSectionsTest", "partialChunkMixinTransformTest", "partialChunkTranslatorIntegrationTest", "transliterationTest", "chatMixinTransformTest", "startupMixinTransformTest", "configurationMixinIntegrationTest", "positionLoginOrderingTest", "alphaFramingTest", "alphaLoginCodecTest", "alphaWorldCodecTest", "clientProtocolDetectorTest", "alphaSessionBridgeTest", "alphaInventoryViewTest", "alphaBetaCodecIntegrationTest", "alphaBeta173CodecIntegrationTest"
+    dependsOn "serverLifecycleTest", "onlinePlayersTransformTest", "sessionCacheIntegrationTest", "blockChangeTranslatorIntegrationTest", "movementHeightIntegrationTest", "relativeTeleportIntegrationTest", "modernInboundBridgeTest", "blockStorageMixinIntegrationTest", "partialChunkSectionsTest", "partialChunkMixinTransformTest", "partialChunkTranslatorIntegrationTest", "transliterationTest", "chatMixinTransformTest", "startupMixinTransformTest", "configurationMixinIntegrationTest", "positionLoginOrderingTest", "alphaFramingTest", "alphaLoginCodecTest", "alphaWorldCodecTest", "clientProtocolDetectorTest", "alphaSessionBridgeTest", "alphaInventoryViewTest", "alphaBetaCodecIntegrationTest", "alphaBeta173CodecIntegrationTest"
 }

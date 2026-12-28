@@ -44,6 +44,7 @@ public final class StartupMixinTransformTest {
             {"MixinLangStorage", "com.github.dirtpowered.betatorelease.data.lang.LangStorage"},
             {"MixinModernClient", "com.github.dirtpowered.betatorelease.proxy.ModernClient"},
             {"MixinServer", "com.github.dirtpowered.betatorelease.Server"},
+            {"MixinMain", "com.github.dirtpowered.betatorelease.Main"},
             {"MixinServerChunkDataTranslator", "com.github.dirtpowered.betatorelease.proxy.translator.clientbound.ServerChunkDataTranslator"},
             {"MixinServerBlockChangeTranslator", "com.github.dirtpowered.betatorelease.proxy.translator.clientbound.ServerBlockChangeTranslator"},
             {"MixinServerMultiBlockChangeTranslator", "com.github.dirtpowered.betatorelease.proxy.translator.clientbound.ServerMultiBlockChangeTranslator"},

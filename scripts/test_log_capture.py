@@ -14,13 +14,15 @@ class CaptureLogTest(unittest.TestCase):
         log.append("old LEAK: direct buffer")
         log.append("old IllegalReferenceCountException")
         log.append("old ConcurrentModificationException")
+        log.append("old ClosedChannelException")
         for i in range(10000):
             log.append(f"ordinary {i}")
         self.assertEqual(list(log), ["ordinary 9997", "ordinary 9998", "ordinary 9999"])
         self.assertEqual(log.tail(2), ["ordinary 9998", "ordinary 9999"])
         self.assertEqual(log.tail(0), [])
         self.assertEqual(log.issues(*CaptureLog.ISSUE_MARKERS), [
-            "old LEAK: direct buffer", "old IllegalReferenceCountException", "old ConcurrentModificationException"
+            "old LEAK: direct buffer", "old IllegalReferenceCountException", "old ConcurrentModificationException",
+            "old ClosedChannelException"
         ])
         log.append("new LEAK: second buffer")
         self.assertEqual(log.issues("LEAK:"), ["old LEAK: direct buffer"])

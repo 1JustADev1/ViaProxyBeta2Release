@@ -7,7 +7,6 @@ This exercises selected packets only; it is not a full client or game server.
 """
 
 import argparse
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import json
 import math
@@ -25,38 +24,7 @@ import traceback
 import zlib
 
 from legacy_login_smoke import ANSI, alpha_string, beta_string, connect_when_ready, handshake, legacy_message, login, next_packet_id, read_exact, require
-
-
-class CaptureLog:
-    """Keep a bounded log tail without forgetting earlier leak diagnostics."""
-
-    ISSUE_MARKERS = ("LEAK:", "IllegalReferenceCountException", "ConcurrentModificationException")
-
-    def __init__(self, max_lines=2048):
-        if max_lines < 1:
-            raise ValueError("max_lines must be positive")
-        self._lines = deque(maxlen=max_lines)
-        self._first_issues = {}
-        self._lock = threading.Lock()
-
-    def append(self, line):
-        with self._lock:
-            self._lines.append(line)
-            for marker in self.ISSUE_MARKERS:
-                if marker in line and marker not in self._first_issues:
-                    self._first_issues[marker] = line
-
-    def __iter__(self):
-        with self._lock:
-            return iter(tuple(self._lines))
-
-    def tail(self, count):
-        with self._lock:
-            return list(self._lines)[-count:] if count > 0 else []
-
-    def issues(self, *markers):
-        with self._lock:
-            return [self._first_issues[marker] for marker in markers if marker in self._first_issues]
+from log_capture import CaptureLog
 
 
 def start_capture(command, directory, trigger, lines, ready):

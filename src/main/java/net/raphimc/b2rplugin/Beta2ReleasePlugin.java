@@ -38,7 +38,7 @@ import java.util.List;
 public class Beta2ReleasePlugin extends ViaProxyPlugin {
 
     public static final File ROOT_FOLDER = new File(PluginManager.PLUGINS_DIR, "Beta2Release");
-    private List<BetaPlayer> b2rPlayers;
+    private volatile List<BetaPlayer> b2rPlayers;
     private boolean b2rOnlineMode;
     private boolean b2rStrictVersionCheck;
 
@@ -56,6 +56,7 @@ public class Beta2ReleasePlugin extends ViaProxyPlugin {
         injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinLangStorage");
         injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinModernClient");
         injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinServer");
+        injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinMain");
         injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinServerChunkDataTranslator");
         injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinServerBlockChangeTranslator");
         injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinServerMultiBlockChangeTranslator");
@@ -66,19 +67,47 @@ public class Beta2ReleasePlugin extends ViaProxyPlugin {
         injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinServerChatTranslator");
         injectionClassLoader.getTransformerManager().addTransformer("net.raphimc.b2rplugin.mixins.MixinServerTitleTranslator");
 
+        ServerLifecycle.start();
         try {
             final Class<?> mainClass = injectionClassLoader.loadClass("com.github.dirtpowered.betatorelease.Main");
             RStream.of(mainClass).methods().by("main").invoke();
             this.b2rPlayers = RStream.of(mainClass).fields().by("server").stream().fields().by("onlinePlayers").get();
             this.b2rOnlineMode = RStream.of(mainClass).fields().by("server").stream().fields().by("configuration").stream().fields().by("onlineMode").get();
             this.b2rStrictVersionCheck = RStream.of(mainClass).fields().by("server").stream().fields().by("configuration").stream().fields().by("strictVersionCheck").get();
+            ViaProxy.EVENT_MANAGER.register(this);
         } catch (final Throwable e) {
+            try {
+                ViaProxy.EVENT_MANAGER.unregister(this);
+            } catch (final Throwable cleanup) {
+                e.addSuppressed(cleanup);
+            }
+            ServerPipelineHooker.clear();
+            try {
+                ServerLifecycle.shutdown();
+            } catch (final Throwable cleanup) {
+                e.addSuppressed(cleanup);
+            } finally {
+                this.b2rPlayers = null;
+            }
             throw new RuntimeException("Failed to start Beta2Release", e);
         }
 
-        ViaProxy.EVENT_MANAGER.register(this);
         if (ClientProtocolDetector.experimentalAlphaEnabled()) {
             Logger.LOGGER.warn("Experimental Alpha protocol 1-6, 13/14 support is enabled; gameplay and authentication are not verified.");
+        }
+    }
+
+    @Override
+    public void onDisable() {
+        try {
+            ViaProxy.EVENT_MANAGER.unregister(this);
+        } finally {
+            ServerPipelineHooker.clear();
+            try {
+                ServerLifecycle.shutdown();
+            } finally {
+                this.b2rPlayers = null;
+            }
         }
     }
 
@@ -113,7 +142,11 @@ public class Beta2ReleasePlugin extends ViaProxyPlugin {
             return;
         }
 
-        final BetaPlayer player = this.b2rPlayers.stream().filter(p -> p.getSession().getPlayerName().equals(username)).findFirst().orElse(null);
+        final List<BetaPlayer> players = this.b2rPlayers;
+        if (players == null) {
+            return;
+        }
+        final BetaPlayer player = players.stream().filter(p -> username.equals(p.getSession().getPlayerName())).findFirst().orElse(null);
         if (player != null && player.getUuid() != null) {
             event.getProxyConnection().setGameProfile(new GameProfile(player.getUuid(), username));
             event.setCancelled(true);

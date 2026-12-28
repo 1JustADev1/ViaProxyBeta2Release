@@ -28,16 +28,22 @@ public final class ServerPipelineHooker {
     private ServerPipelineHooker() {
     }
 
-    public static void prepare(final Consumer<Channel> handlerAdder) {
+    public static synchronized void prepare(final Consumer<Channel> handlerAdder) {
         ServerPipelineHooker.handlerAdder = handlerAdder;
     }
 
-    public static void addB2R(final Channel channel) {
-        if (ServerPipelineHooker.handlerAdder == null) {
-            throw new IllegalStateException("ServerPipelineHooker has not been prepared yet");
+    public static synchronized void clear() {
+        ServerPipelineHooker.handlerAdder = null;
+    }
+
+    // Disable waits for an in-flight installation before closing server sessions.
+    public static synchronized void addB2R(final Channel channel) {
+        final Consumer<Channel> handler = ServerPipelineHooker.handlerAdder;
+        if (handler == null) {
+            throw new IllegalStateException("ServerPipelineHooker has not been prepared or has been stopped");
         }
 
-        ServerPipelineHooker.handlerAdder.accept(channel);
+        handler.accept(channel);
     }
 
 }

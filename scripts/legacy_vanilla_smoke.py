@@ -23,6 +23,7 @@ import zlib
 
 import legacy_login_smoke as legacy
 from legacy_play_smoke import start_capture, stop
+from log_capture import CaptureLog
 
 
 SERVER_SHA1 = "8dd1a28015f51b1803213892b50b7b4fc76e594d"
@@ -294,7 +295,7 @@ def main():
     legacy.require(digest.hexdigest() == SERVER_SHA1, "Server JAR is not the expected official 1.20.4 JAR")
     server_port, rcon_port, proxy_port = ports(3)
     password = secrets.token_hex(16)
-    server_lines, via_lines = [], []
+    server_lines, via_lines = CaptureLog(), CaptureLog()
     server_ready, via_ready = threading.Event(), threading.Event()
     with tempfile.TemporaryDirectory(prefix="b2r-vanilla-smoke-") as directory:
         root = Path(directory)
@@ -340,8 +341,9 @@ def main():
             check_player(via, proxy_port, rcon_port, password, True, beta_protocol=13)
             check_player(via, proxy_port, rcon_port, password, True)
         except Exception:
-            print("\nLast ViaProxy log lines:\n" + "\n".join(via_lines[-80:]), file=sys.stderr)
-            print("\nLast vanilla server log lines:\n" + "\n".join(server_lines[-80:]), file=sys.stderr)
+            print("\nFirst detected ViaProxy issues:\n" + "\n".join(via_lines.issues(*CaptureLog.ISSUE_MARKERS)), file=sys.stderr)
+            print("\nLast ViaProxy log lines:\n" + "\n".join(via_lines.tail(80)), file=sys.stderr)
+            print("\nLast vanilla server log lines:\n" + "\n".join(server_lines.tail(80)), file=sys.stderr)
             raise
         finally:
             if via is not None:

@@ -19,6 +19,8 @@ import tempfile
 import threading
 import time
 
+from log_capture import CaptureLog
+
 
 NAME = "LegacySmoke"
 KICK = "Mock backend disconnect"
@@ -292,8 +294,8 @@ def disconnect_stress(process, proxy_port, backend, backend_port, count, jcmd, l
         after = heap_session_counts(jcmd, process.pid)
         print(f"Live session/bridge objects after GC: before={before}, after={after}")
         require(all(after[name] <= before[name] + 3 for name in before), "Live session objects grew during disconnect stress")
-    require(not any("LEAK:" in line for line in lines), "Netty reported a buffer leak")
-    unexpected = [line for line in lines if "IllegalReferenceCountException" in line or "ClosedChannelException" in line]
+    require(not lines.issues("LEAK:"), "Netty reported a buffer leak")
+    unexpected = lines.issues("IllegalReferenceCountException", "ClosedChannelException")
     require(not unexpected, f"Disconnect stress logged unexpected channel errors: {unexpected[:3]}")
     print(f"Disconnect stress passed: {count + 12} sessions, including incomplete and abrupt disconnects")
 
@@ -324,8 +326,9 @@ def main():
     java = shutil.which(args.java)
     if java is None:
         parser.error("Java executable was not found")
-    lines = []
+    lines = CaptureLog()
     ready = threading.Event()
+    translations_loaded = threading.Event()
 
     with tempfile.TemporaryDirectory(prefix="b2r-via-smoke-") as directory:
         root = Path(directory)
@@ -364,7 +367,10 @@ def main():
 
             def collect_output():
                 for line in process.stdout:
-                    lines.append(ANSI.sub("", line).rstrip())
+                    clean = ANSI.sub("", line).rstrip()
+                    lines.append(clean)
+                    if re.search(r"Loaded [1-9][0-9]* translations from en_us\.lang", clean):
+                        translations_loaded.set()
                     if "Binding proxy server to " in line:
                         ready.set()
 
@@ -374,8 +380,7 @@ def main():
                 if not ready.wait(45):
                     raise AssertionError("ViaProxy did not start within 45 seconds")
                 if args.language_file:
-                    require(any(re.search(r"Loaded [1-9][0-9]* translations from en_us\.lang", line) for line in lines),
-                            "ViaProxy did not load translations from the supplied language file")
+                    require(translations_loaded.is_set(), "ViaProxy did not load translations from the supplied language file")
                     print("Non-empty English translation file loaded successfully")
                 if args.disconnect_stress:
                     disconnect_stress(process, proxy_port, backend, backend_port, args.disconnect_stress, jcmd, lines)
@@ -385,7 +390,8 @@ def main():
                     run_checks(process, proxy_port, backend, backend_port)
             except Exception:
                 print("\nLast ViaProxy log lines:", file=sys.stderr)
-                print("\n".join(lines[-80:]), file=sys.stderr)
+                print("\n".join(lines.tail(80)), file=sys.stderr)
+                print("\nFirst detected ViaProxy issues:\n" + "\n".join(lines.issues(*CaptureLog.ISSUE_MARKERS)), file=sys.stderr)
                 raise
             finally:
                 process.terminate()

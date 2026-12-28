@@ -323,8 +323,14 @@ sessions. Each batch is disconnected before sampling, so the JSON `SOAK`
 lines compare post-GC object counts, heap histogram totals, process RSS,
 thread count and JVM native-memory committed totals. RSS and native committed
 memory include allocator caches and other JVM components; neither alone proves
-or disproves a leak. This requires Linux `/proc` and a JDK with `jcmd` and
-native memory tracking. For example:
+or disproves a leak. The harness keeps a bounded log tail and separately
+retains the first leak/reference-count/concurrent-modification diagnostic, so
+long runs do not accumulate every log line or forget an earlier warning. On a
+socket timeout it captures a JVM thread dump before closing the test socket;
+that dump may contain thread names and paths, so review it before sharing.
+This requires Linux `/proc` and a JDK with `jcmd` and native memory tracking.
+The harness regression tests can be run with
+`python3 -m unittest discover -s scripts -p 'test_*.py'`. For example:
 
 ```sh
 python3 scripts/legacy_play_smoke.py --viaproxy /path/to/ViaProxy.jar \
@@ -338,7 +344,19 @@ timeouts after this change, so the underlying issue is not yet resolved. The
 previous five-minute synthetic soak passed 4,326 sessions with six concurrent
 clients; it used an earlier fixture and did not cover all Alpha layouts in the
 concurrent loop. Later runs rotate through every supported Alpha layout and
-can expose additional failures. None of these runs prove an absence of leaks.
+can expose additional failures. A later three-minute run with additional
+packet-trace instrumentation completed 2,466 sessions, with the selected
+classes returning to baseline after each drained sample. Instrumentation can
+change timing, and an uninstrumented run still timed out; neither result
+establishes the cause or proves an absence of leaks.
+
+A source review also found a separate shutdown-lifecycle limitation in the
+substituted upstream Beta2Release: its `Server` creates a scheduled tick
+executor without keeping it for shutdown, and `Main` registers a JVM shutdown
+hook. The plugin currently has no corresponding disable cleanup. Consequently,
+plugin unload/reload within a running JVM may retain the old server, thread and
+classloader; this is distinct from a per-session leak. Hot reload is not
+verified or recommended. Restart the whole ViaProxy process instead.
 
 These scripts passed against ViaProxy 3.5.1 and a **temporary, locally assembled
 fixture plugin**, not the configured release build. That fixture uses the
@@ -374,9 +392,10 @@ The script also verifies the safe death disconnect for Alpha 13/14 and 1–4.
 It passed with ViaProxy 3.5.1 and the temporary fixture plugin
 described above. One later run failed because the first movement did not reach
 the expected server position; an immediate rerun passed all variants. After
-the feet-Y acknowledgement correction, three subsequent full runs passed. The
-cause of the original failure is not established, so this movement path may
-still be intermittent. The synthetic
+the feet-Y acknowledgement correction, three subsequent full runs passed. A
+later run during simultaneous stress tests again left Alpha 13 at the original
+server position; an isolated rerun passed all variants. The cause is not
+established, so this movement path remains potentially intermittent. The synthetic
 clients send only scripted packets: rendering, complete gameplay, other world
 generation and authentication interoperability were not tested. In particular,
 modern Y below 0 or above 127 is not generally translated into a playable

@@ -7,6 +7,7 @@ This exercises selected packets only; it is not a full client or game server.
 """
 
 import argparse
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import json
 import math
@@ -24,6 +25,38 @@ import traceback
 import zlib
 
 from legacy_login_smoke import ANSI, alpha_string, beta_string, connect_when_ready, handshake, legacy_message, login, next_packet_id, read_exact, require
+
+
+class CaptureLog:
+    """Keep a bounded log tail without forgetting earlier leak diagnostics."""
+
+    ISSUE_MARKERS = ("LEAK:", "IllegalReferenceCountException", "ConcurrentModificationException")
+
+    def __init__(self, max_lines=2048):
+        if max_lines < 1:
+            raise ValueError("max_lines must be positive")
+        self._lines = deque(maxlen=max_lines)
+        self._first_issues = {}
+        self._lock = threading.Lock()
+
+    def append(self, line):
+        with self._lock:
+            self._lines.append(line)
+            for marker in self.ISSUE_MARKERS:
+                if marker in line and marker not in self._first_issues:
+                    self._first_issues[marker] = line
+
+    def __iter__(self):
+        with self._lock:
+            return iter(tuple(self._lines))
+
+    def tail(self, count):
+        with self._lock:
+            return list(self._lines)[-count:] if count > 0 else []
+
+    def issues(self, *markers):
+        with self._lock:
+            return [self._first_issues[marker] for marker in markers if marker in self._first_issues]
 
 
 def start_capture(command, directory, trigger, lines, ready):
@@ -166,7 +199,7 @@ def stress_histogram(process, jcmd):
     return counts, total_bytes
 
 
-def open_stress_world(process, proxy_port, name="LegacySmoke", beta=True, protocol=14):
+def open_stress_world(process, proxy_port, name="LegacySmoke", beta=True, protocol=14, on_error=None):
     client = connect_when_ready(proxy_port, process)
     try:
         if beta or protocol != 13:
@@ -194,8 +227,15 @@ def open_stress_world(process, proxy_port, name="LegacySmoke", beta=True, protoc
             read_exact(client, compressed_length)
         require(legacy_message(client, beta) == (3, "players-ok"), "Stress player list barrier missing")
         return client
-    except BaseException:
-        client.close()
+    except BaseException as error:
+        try:
+            if on_error is not None:
+                try:
+                    on_error(error)
+                except Exception as diagnostic_error:
+                    print(f"SOAK diagnostics failed: {diagnostic_error!r}", file=sys.stderr, flush=True)
+        finally:
+            client.close()
         raise
 
 
@@ -217,7 +257,7 @@ def world_stress(process, proxy_port, count, jcmd, via_lines):
     after, _ = stress_histogram(process, jcmd)
     print(f"Loaded-world heap objects after GC: before={before}, live={live}, after={after}")
     require(all(after[name] <= before[name] + 3 for name in STRESS_NAMES), "World/session objects grew after disconnect stress")
-    require(not any("LEAK:" in line or "IllegalReferenceCountException" in line for line in via_lines),
+    require(not via_lines.issues("LEAK:", "IllegalReferenceCountException"),
             "Netty leak or invalid reference count reported")
     print(f"Loaded-world disconnect stress passed: {count + 1} sessions with 16 chunks and 64 player-list entries each")
 
@@ -243,6 +283,24 @@ def soak_stress(process, proxy_port, seconds, clients, sample_seconds, jcmd, via
         print("SOAK " + json.dumps(snapshot, sort_keys=True), flush=True)
         return snapshot
 
+    dump_started = threading.Event()
+    dump_lock = threading.Lock()
+
+    def diagnose_timeout(error, name):
+        if not isinstance(error, TimeoutError):
+            return
+        with dump_lock:
+            if dump_started.is_set():
+                return
+            dump_started.set()
+        try:
+            result = subprocess.run([jcmd, str(process.pid), "Thread.print"], capture_output=True,
+                                    text=True, timeout=15, check=False)
+            print(f"SOAK thread dump for {name} (jcmd exit {result.returncode}):\n"
+                  f"{result.stdout}{result.stderr}", file=sys.stderr, flush=True)
+        except (OSError, subprocess.SubprocessError) as dump_error:
+            print(f"SOAK thread dump failed: {dump_error!r}", file=sys.stderr, flush=True)
+
     def session(worker, sequence, ready, release):
         # Rotate through all implemented Alpha protocol numbers as well as
         # Beta 1.7.3 and the synthetic Beta-format protocol 13 probe.
@@ -251,7 +309,8 @@ def soak_stress(process, proxy_port, seconds, clients, sample_seconds, jcmd, via
         beta, protocol = layouts[(worker + sequence * clients) % len(layouts)]
         name = f"Soak{worker:02d}{sequence % 100000:05d}"
         try:
-            with open_stress_world(process, proxy_port, name, beta, protocol):
+            with open_stress_world(process, proxy_port, name, beta, protocol,
+                                   on_error=lambda error: diagnose_timeout(error, name)):
                 ready.wait(timeout=60)
                 require(release.wait(60), "Soak batch release timed out")
         except BaseException as error:
@@ -299,8 +358,8 @@ def soak_stress(process, proxy_port, seconds, clients, sample_seconds, jcmd, via
                 next_sample = time.monotonic() + sample_seconds
     final = drained_sample("final", sessions)
     require(sessions >= clients, "Soak ended without completing a concurrent batch")
-    require(not any("LEAK:" in line or "IllegalReferenceCountException" in line or "ConcurrentModificationException" in line
-                    for line in via_lines), "Leak, invalid reference count, or concurrent modification in soak logs")
+    require(not via_lines.issues("LEAK:", "IllegalReferenceCountException", "ConcurrentModificationException"),
+            "Leak, invalid reference count, or concurrent modification in soak logs")
     print(f"Mixed Alpha/Beta soak passed: {sessions} sessions in {final['elapsed_s']} seconds, {clients} concurrent clients", flush=True)
 
 
@@ -328,7 +387,7 @@ def main():
     mock_dir = Path(__file__).resolve().parent / "play_mock"
     if not (mock_dir / "node_modules" / "minecraft-protocol").is_dir():
         parser.error("Install the optional backend with: npm ci --prefix scripts/play_mock --ignore-scripts")
-    via_lines, mock_lines = [], []
+    via_lines, mock_lines = CaptureLog(), CaptureLog()
     via_ready, mock_ready = threading.Event(), threading.Event()
 
     with tempfile.TemporaryDirectory(prefix="b2r-play-smoke-") as directory:
@@ -372,8 +431,9 @@ def main():
             if args.soak_seconds:
                 soak_stress(via, proxy_port, args.soak_seconds, args.soak_clients, args.soak_sample_seconds, args.jcmd, via_lines)
         except Exception:
-            print("\nLast ViaProxy log lines:\n" + "\n".join(via_lines[-80:]), file=sys.stderr)
-            print("\nMock backend log:\n" + "\n".join(mock_lines[-80:]), file=sys.stderr)
+            print("\nFirst detected ViaProxy issues:\n" + "\n".join(via_lines.issues(*CaptureLog.ISSUE_MARKERS)), file=sys.stderr)
+            print("\nLast ViaProxy log lines:\n" + "\n".join(via_lines.tail(80)), file=sys.stderr)
+            print("\nMock backend log:\n" + "\n".join(mock_lines.tail(80)), file=sys.stderr)
             raise
         finally:
             if via is not None:

@@ -51,6 +51,8 @@ public final class ClientProtocolDetectorTest {
         byteByByte(beta, "beta");
         earlyInvalidUsername();
         releaseOnClose();
+        releaseOnHandlerRemoval();
+        releaseOnInstallerFailure();
         System.out.println("Legacy client detection tests passed");
     }
 
@@ -160,6 +162,40 @@ public final class ClientProtocolDetectorTest {
         channel.finishAndReleaseAll();
         if (data.refCnt() != 0) {
             throw new AssertionError("Incomplete handshake was not released");
+        }
+    }
+
+    private static void releaseOnHandlerRemoval() {
+        final ClientProtocolDetector detector = new ClientProtocolDetector(true, ch -> { }, ch -> { });
+        final EmbeddedChannel channel = new EmbeddedChannel(detector);
+        final ByteBuf data = Unpooled.wrappedBuffer(new byte[] {2});
+        channel.writeInbound(data);
+        channel.pipeline().remove(detector);
+        if (data.refCnt() != 0) {
+            throw new AssertionError("Removed detector retained an incomplete handshake");
+        }
+        channel.finishAndReleaseAll();
+    }
+
+    private static void releaseOnInstallerFailure() {
+        final EmbeddedChannel channel = new EmbeddedChannel(new ClientProtocolDetector(true, ch -> { }, ch -> {
+            throw new IllegalStateException("injected installer failure");
+        }));
+        final ByteBuf first = Unpooled.wrappedBuffer(new byte[] {2, 0});
+        final ByteBuf second = Unpooled.wrappedBuffer(new byte[] {1, 'A'});
+        channel.writeInbound(first);
+        try {
+            channel.writeInbound(second);
+            throw new AssertionError("Installer failure was swallowed");
+        } catch (final IllegalStateException expected) {
+            if (!"injected installer failure".equals(expected.getMessage())) {
+                throw expected;
+            }
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+        if (first.refCnt() != 0 || second.refCnt() != 0) {
+            throw new AssertionError("Installer failure retained buffered handshake data");
         }
     }
 

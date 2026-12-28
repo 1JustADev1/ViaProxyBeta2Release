@@ -49,23 +49,32 @@ public class ViaProxyTcpSession extends TcpSession {
         this.embeddedChannel = new EmbeddedChannel();
         synchronized (this.embeddedChannel) {
             linkChannels(this.embeddedChannel, this.viaProxyClientChannel);
+            if (!this.viaProxyClientChannel.isActive() || !this.embeddedChannel.isOpen()) {
+                this.embeddedChannel.close();
+                return;
+            }
 
-            this.getPacketProtocol().newClientSession(this.client, this);
-            final ChannelPipeline pipeline = this.embeddedChannel.pipeline();
-            this.refreshReadTimeoutHandler(this.embeddedChannel);
-            this.refreshWriteTimeoutHandler(this.embeddedChannel);
-            pipeline.addLast("encryption", new TcpPacketEncryptor(this));
-            pipeline.addLast("sizer", new TcpPacketSizer(this));
-            pipeline.addLast("codec", new TcpPacketCodec(this));
-            pipeline.addLast("manager", this);
-            // Do not expose an empty embedded pipeline to fast backend writes. A
-            // packet arriving during setup would otherwise be queued as raw bytes
-            // instead of being decoded and could silently lose the login response.
-            this.viaProxyClientChannel.pipeline().addAfter("b2r-user_session", "mcpl-pipeline", new ModernInboundBridge(this.embeddedChannel));
             try {
+                this.getPacketProtocol().newClientSession(this.client, this);
+                if (!this.viaProxyClientChannel.isActive() || !this.embeddedChannel.isOpen()) {
+                    this.embeddedChannel.close();
+                    return;
+                }
+                final ChannelPipeline pipeline = this.embeddedChannel.pipeline();
+                this.refreshReadTimeoutHandler(this.embeddedChannel);
+                this.refreshWriteTimeoutHandler(this.embeddedChannel);
+                pipeline.addLast("encryption", new TcpPacketEncryptor(this));
+                pipeline.addLast("sizer", new TcpPacketSizer(this));
+                pipeline.addLast("codec", new TcpPacketCodec(this));
+                pipeline.addLast("manager", this);
+                // Do not expose an empty embedded pipeline to fast backend writes. A
+                // packet arriving during setup would otherwise be queued as raw bytes
+                // instead of being decoded and could silently lose the login response.
+                this.viaProxyClientChannel.pipeline().addAfter("b2r-user_session", "mcpl-pipeline", new ModernInboundBridge(this.embeddedChannel));
                 this.channelActive(pipeline.firstContext());
             } catch (final Exception e) {
-                throw new RuntimeException(e);
+                this.embeddedChannel.close();
+                throw new IllegalStateException("Could not initialize embedded backend session", e);
             }
         }
     }

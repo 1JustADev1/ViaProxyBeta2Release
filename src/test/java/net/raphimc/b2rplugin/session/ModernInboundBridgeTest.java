@@ -24,6 +24,7 @@ import com.github.steveice10.mc.protocol.MinecraftProtocol;
 import com.github.steveice10.mc.protocol.packet.ingame.client.ClientChatPacket;
 import com.github.steveice10.packetlib.Client;
 import com.github.steveice10.packetlib.Session;
+import com.github.steveice10.packetlib.event.session.ConnectedEvent;
 import com.github.steveice10.packetlib.event.session.PacketSendingEvent;
 import com.github.steveice10.packetlib.event.session.SessionAdapter;
 import io.netty.buffer.ByteBuf;
@@ -103,6 +104,90 @@ public final class ModernInboundBridgeTest {
             }
         } finally {
             clientChannel.finishAndReleaseAll();
+        }
+    }
+
+    private static void connectAfterClientClose() {
+        final EmbeddedChannel channel = new EmbeddedChannel();
+        channel.pipeline().addLast("b2r-user_session", new ChannelInboundHandlerAdapter());
+        channel.close();
+        final Client client = new Client("127.0.0.1", 25565, new MinecraftProtocol("ClosedTest"),
+            new ViaProxyModernSessionFactory(channel));
+        final ViaProxyTcpSession session = (ViaProxyTcpSession) client.getSession();
+        final boolean[] connected = {false};
+        session.addListener(new SessionAdapter() {
+            @Override
+            public void connected(final ConnectedEvent event) {
+                connected[0] = true;
+            }
+        });
+        try {
+            session.connect(false);
+            if (session.isConnected() || connected[0]) {
+                throw new AssertionError("Closed client started a backend session");
+            }
+        } finally {
+            session.disconnect("test cleanup");
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    private static void clientClosesDuringInitialization() {
+        final EmbeddedChannel channel = new EmbeddedChannel();
+        channel.pipeline().addLast("b2r-user_session", new ChannelInboundHandlerAdapter());
+        final MinecraftProtocol protocol = new MinecraftProtocol("ClosingTest") {
+            @Override
+            public void newClientSession(final Client client, final Session session) {
+                super.newClientSession(client, session);
+                channel.close();
+            }
+        };
+        final Client client = new Client("127.0.0.1", 25565, protocol, new ViaProxyModernSessionFactory(channel));
+        final ViaProxyTcpSession session = (ViaProxyTcpSession) client.getSession();
+        final boolean[] connected = {false};
+        session.addListener(new SessionAdapter() {
+            @Override
+            public void connected(final ConnectedEvent event) {
+                connected[0] = true;
+            }
+        });
+        try {
+            session.connect(false);
+            if (session.isConnected() || connected[0]) {
+                throw new AssertionError("Closed client completed backend initialization");
+            }
+        } finally {
+            session.disconnect("test cleanup");
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    private static void initializationFailureClosesClient() throws Exception {
+        final EmbeddedChannel channel = new EmbeddedChannel();
+        channel.pipeline().addLast("b2r-user_session", new ChannelInboundHandlerAdapter());
+        final MinecraftProtocol protocol = new MinecraftProtocol("FailureTest") {
+            @Override
+            public void newClientSession(final Client client, final Session session) {
+                throw new IllegalArgumentException("injected failure");
+            }
+        };
+        final Client client = new Client("127.0.0.1", 25565, protocol, new ViaProxyModernSessionFactory(channel));
+        final ViaProxyTcpSession session = (ViaProxyTcpSession) client.getSession();
+        try {
+            session.connect(false);
+            throw new AssertionError("Backend initialization failure was swallowed");
+        } catch (final IllegalStateException expected) {
+            if (!(expected.getCause() instanceof IllegalArgumentException) || channel.isOpen() || session.isConnected()) {
+                throw new AssertionError("Backend initialization failure did not clean up", expected);
+            }
+            final Field field = ViaProxyTcpSession.class.getDeclaredField("embeddedChannel");
+            field.setAccessible(true);
+            if (((EmbeddedChannel) field.get(session)).isOpen()) {
+                throw new AssertionError("Embedded channel survived failed initialization");
+            }
+        } finally {
+            session.disconnect("test cleanup");
+            channel.finishAndReleaseAll();
         }
     }
 
@@ -192,6 +277,9 @@ public final class ModernInboundBridgeTest {
     }
 
     public static void main(final String[] args) throws Exception {
+        connectAfterClientClose();
+        clientClosesDuringInitialization();
+        initializationFailureClosesClient();
         inboundWaitsForEmbeddedMonitor();
         sendWaitsForEmbeddedMonitor();
         kickClosesSession();
